@@ -24,6 +24,8 @@ syntaktische Importfaehigkeit.
    selbst; `skip` schuetzt vorhandene Werte, `overwrite` nicht.
 6. Ein globaler EEGFaktura-Endpunkt zur Auflistung aller Gemeinschaften ist nicht bestaetigt.
 
+Die Punkte 1-3 lassen sich mit `compare.mjs` (siehe README) aus einem EDA-Export klaeren.
+
 ## Freigabekriterien
 - Golden-File-Vergleich je eines Verbrauchers und Erzeugers ueber einen vollen Abrechnungszeitraum
   mit dem EDA-Export (alle Kanaele, Qualitaet, Zeitstempel).

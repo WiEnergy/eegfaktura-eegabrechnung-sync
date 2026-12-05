@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
 import { requireWriteGate, atomicJson } from './safety.mjs';
+import { api, eegfakturaAuth } from './http.mjs';
 import { peopleOf, meterMap, normRaw, mapReading, matrix, reconcile, dayWindows, toMillis, dataFingerprint } from './lib.mjs';
 
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -21,28 +22,7 @@ if (!['preview', 'import'].includes(mode)) throw Error(`Unsupported mode ${mode}
 if (!Array.isArray(cfg.communities) || !cfg.communities.length) throw Error('No communities configured');
 fs.mkdirSync(out, { recursive: true });
 
-const basic = 'Basic ' + Buffer.from(`${process.env.EEGFAKTURA_USER}:${process.env.EEGFAKTURA_PASS}`).toString('base64');
-const auth = tenant => ({ Authorization: basic, 'X-Tenant': tenant, Accept: 'application/json', 'Content-Type': 'application/json' });
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-
-// retry: nur fuer Anfragen, deren Wiederholung keine Daten veraendern kann.
-// Der schreibende Upload wird NIE automatisch wiederholt (Ausgang nach Timeout ungewiss).
-async function api(url, { retry = true, timeout = 120_000, ...options } = {}) {
-  const attempts = retry ? 3 : 1;
-  for (let i = 0; i < attempts; i++) {
-    let r;
-    try {
-      r = await fetch(url, { signal: AbortSignal.timeout(timeout), ...options });
-    } catch (e) {
-      if (i < attempts - 1) { await sleep(3000 * (i + 1)); continue; }
-      throw Error(`${e.name === 'TimeoutError' ? 'Timeout' : 'Network error'} ${url}: ${e.message}`);
-    }
-    const txt = await r.text();
-    if (r.ok) { try { return JSON.parse(txt); } catch { return txt; } }
-    if ((r.status === 429 || r.status >= 500) && i < attempts - 1) { await sleep(3000 * (i + 1)); continue; }
-    throw Error(`${r.status} ${url}: ${txt.slice(0, 350)}`);
-  }
-}
+const auth = eegfakturaAuth();
 
 function xlsxForm(file) {
   const form = new FormData();

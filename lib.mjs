@@ -149,7 +149,7 @@ export function dataFingerprint(eegId, rows) {
 
 // ---- Zeitfenster: ganze Tage in Europe/Vienna ----
 
-function viennaOffset(ms) {
+export function viennaOffset(ms) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
     timeZone: 'Europe/Vienna', hourCycle: 'h23',
     year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
@@ -162,9 +162,15 @@ function viennaOffset(ms) {
 export function viennaMidnight(date) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw Error(`Invalid date ${date}`);
   const [y, m, d] = date.split('-').map(Number);
-  const guess = Date.UTC(y, m - 1, d);
-  let ms = guess - viennaOffset(guess);
-  ms = guess - viennaOffset(ms);
+  return viennaLocalToUtc(Date.UTC(y, m - 1, d));
+}
+
+// Wiener Wandzeit (als UTC-Millisekunden kodiert) -> echter UTC-Zeitpunkt.
+// In der doppelten Stunde beim Wechsel auf Winterzeit liefert das die zweite (Winterzeit-)Variante;
+// Aufrufer, die Reihenfolgen kennen, ziehen fuer das erste Auftreten 1 h ab (siehe compare-lib.mjs).
+export function viennaLocalToUtc(wallMs) {
+  let ms = wallMs - viennaOffset(wallMs);
+  ms = wallMs - viennaOffset(ms);
   return ms;
 }
 
