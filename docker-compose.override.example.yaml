@@ -1,0 +1,10 @@
+services:
+  eegfaktura-sync:
+    build: ./eeg-sync-package
+    restart: "no"
+    env_file: ./eeg-sync-package/.env
+    volumes:
+      - ./eeg-sync-package/config.json:/app/config.json:ro
+      - ./eeg-sync-package/output:/app/output
+    networks:
+      - default

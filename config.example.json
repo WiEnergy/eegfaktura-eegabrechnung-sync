@@ -1,0 +1,15 @@
+{
+  "sourceBase": "https://eegfaktura.at",
+  "targetBase": "http://eegabrechnung-api:8080",
+  "communities": [{"tenant":"TENANT_ID","ecId":"OPTIONAL_EC_ID","targetEegId":"TARGET_EEG_ID"}],
+  "days": 7,
+  "batchDays": 7,
+  "outputDir": "/app/output",
+  "energyChannelIndex": null,
+  "quality": null,
+  "allowWrites": false,
+  "xlsxColumns": ["Zählpunktnummer","Datum / Uhrzeit","Energiewert","Qualitätsstufe"],
+  "uploadField": "file",
+  "importStrategyField": null,
+  "importStrategyValue": null
+}

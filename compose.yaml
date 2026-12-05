@@ -1,0 +1,10 @@
+services:
+  eegfaktura-sync:
+    build: .
+    restart: "no"
+    env_file: .env
+    volumes:
+      - ./config.json:/app/config.json:ro
+      - ./output:/app/output
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
