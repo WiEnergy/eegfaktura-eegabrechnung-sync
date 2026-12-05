@@ -6,5 +6,10 @@ services:
     volumes:
       - ./config.json:/app/config.json:ro
       - ./output:/app/output
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    networks:
+      - eegabrechnung
+
+networks:
+  eegabrechnung:
+    external: true
+    name: app_default
