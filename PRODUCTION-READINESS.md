@@ -21,3 +21,6 @@ Dieses Repository ist ein getestetes Integrationsgeruest, kein produktionsreifer
 - Getestete Overwrite-/Skip-/Retry-Semantik, 429/5xx und Abbruch/Resume.
 
 Bis dahin bleibt der Code absichtlich read-only auf der Zielseite. Bitte nicht `mode=import` freischalten oder die Sperre aus dem Code entfernen.
+
+## Optionaler, strikt gesperrter Importmodus in v1.4
+Ein echter Upload-Aufruf ist implementiert, wird aber **nur** nach allen expliziten Verifikationsfreigaben in `config.json` und `SYNC_WRITE_CONFIRM=YES` ausgefuehrt. Das ist keine Empfehlung, die Flags blind auf true zu setzen. Die Multipart-Strategie ist noch nicht anhand des laufenden Go-Handlers nachgewiesen. Jeder Import wird mit SHA-256 im Journal erfasst; ein `pending`-Eintrag nach Netzwerkabbruch erfordert manuelle Pruefung, um Doppelbuchungen zu verhindern. Konflikte und uebersprungene Zaehlpunkte blockieren den Import.
