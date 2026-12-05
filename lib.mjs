@@ -1,9 +1,266 @@
-export const headers={totalC:'Gesamtverbrauch lt. Messung (bei Teilnahme gem. Erzeugung) [KWH]',community:'Anteil gemeinschaftliche Erzeugung [KWH]',self:'Eigendeckung gemeinschaftliche Erzeugung [KWH]',totalG:'Gesamte gemeinschaftliche Erzeugung [KWH]',residual:'Restüberschuss bei EG und je ZP [KWH]'};
-export function peopleOf(raw){return Array.isArray(raw)?raw:Array.isArray(raw?.participants)?raw.participants:Array.isArray(raw?.data)?raw.data:[]}
-export function meterMap(people){const result=new Map();for(const p of people)for(const m of p.meters||[]){if(!m.meteringPoint)continue;const id=String(m.meteringPoint).toUpperCase();const direction=String(m.direction||'').toUpperCase();if(result.has(id)&&result.get(id).direction!==direction)throw Error(`Conflicting direction ${id}`);result.set(id,{direction,memberNo:p.participantNumber||'',factor:m.partFact,status:m.status||p.status})}return result}
-export function normRaw(raw){if(!raw)return [];if(!Array.isArray(raw)){if(Array.isArray(raw.meteringPoints))raw=raw.meteringPoints;else if(Array.isArray(raw.data))raw=raw.data;else if(raw.data&&typeof raw.data==='object'&&!raw.direction)raw=raw.data}const pairs=Array.isArray(raw)?raw.map(x=>[x.meteringPoint||x.meter||x.id||x.cp,x]):Object.entries(raw);return pairs.filter(([id,o])=>id&&o&&typeof o==='object').map(([id,o])=>({meter:String(id).toUpperCase(),data:(o.data||o.values||[]).map(d=>Array.isArray(d)?{ts:d[0],value:d.slice(1),qov:[]}:{ts:d.ts??d.timestamp??d.t,value:Array.isArray(d.value)?d.value:[d.value],qov:d.qov||[]})}))}
-export function iso(t){let n=typeof t==='string'&&!/^\d+$/.test(t)?Date.parse(t):Number(t);if(!Number.isFinite(n))throw Error('Invalid timestamp');if(n<1e11)n*=1000;if(n%900000!==0)throw Error(`Not 15-min aligned ${t}`);return new Date(n).toISOString()}
-export function mapReading(id,d,meta,mapping){const dir=meta?.direction;if(!['GENERATION','CONSUMPTION'].includes(dir))throw Error(`Unknown direction ${id}`);const m=dir==='GENERATION'?mapping.generation:mapping.consumption;const keys=dir==='GENERATION'?['total','residual']:['total','community','self'];const row={meter:id,direction:dir,ts:iso(d.ts),quality:''};for(const key of keys){const idx=m?.[key];if(idx===null||idx===undefined){row[key]=null;continue}if(!Number.isInteger(idx)||idx<0||idx>=d.value.length)throw Error(`Bad ${key} index ${id}`);const v=Number(d.value[idx]);if(!Number.isFinite(v)||v<0)throw Error(`Bad ${key} value ${id}`);row[key]=v}const q=d.qov?.[m?.total];const quality=mapping.quality?.qovToLevel?.[String(q)];if(quality){if(!['L0','L1','L2','L3'].includes(quality))throw Error('Invalid quality');row.quality=quality}return row}
-export function matrix(rows){const ids=[...new Set(rows.map(r=>r.meter))].sort(),specs=[];for(const id of ids){const dir=rows.find(r=>r.meter===id).direction;specs.push({id,key:'total',header:dir==='GENERATION'?headers.totalG:headers.totalC});if(dir==='GENERATION'){if(rows.some(r=>r.meter===id&&r.residual!==null))specs.push({id,key:'residual',header:headers.residual})}else{for(const key of ['community','self'])if(rows.some(r=>r.meter===id&&r[key]!==null))specs.push({id,key,header:headers[key]})}}
- const quality=rows.some(r=>r.quality),h1=['MeteringpointID'],h2=['Metercode'],h3=['direction'];for(const s of specs){h1.push(s.id);h2.push(s.header);h3.push(rows.find(r=>r.meter===s.id).direction);if(quality){h1.push('MM');h2.push('');h3.push('')}}const lookup=new Map();for(const r of rows){const k=r.ts+'|'+r.meter;if(lookup.has(k))throw Error('Duplicate '+k);lookup.set(k,r)}const result=[h1,h2,h3];for(const ts of [...new Set(rows.map(r=>r.ts))].sort()){const line=[ts.replace('T',' ').replace(/\.\d{3}Z$/,'')];for(const s of specs){const r=lookup.get(ts+'|'+s.id);if(!r)throw Error(`Missing interval ${ts} for ${s.id}; cannot represent missing reading as zero`);line.push(r?.[s.key]??'');if(quality)line.push(r?.quality||'')}result.push(line)}return result}
-export function reconcile(people,targetMembers){const target=Array.isArray(targetMembers)?targetMembers:Array.isArray(targetMembers?.members)?targetMembers.members:Array.isArray(targetMembers?.data)?targetMembers.data:[];const source=people.map(p=>({memberNo:String(p.participantNumber||''),name:[p.businessName,p.firstname,p.lastname].filter(Boolean).join(' ').trim(),meters:(p.meters||[]).filter(m=>m.meteringPoint).map(m=>({id:String(m.meteringPoint).toUpperCase(),direction:m.direction,factor:m.partFact,status:m.status}))}));const indexed=new Map();for(const m of target){for(const key of [m.member_number,m.memberNumber,m.mitgliedsnummer,m.participantNumber].filter(Boolean))indexed.set(String(key),m)}return {sourceCount:source.length,targetCount:target.length,matched:source.filter(m=>indexed.has(m.memberNo)).length,unmatched:source.filter(m=>!indexed.has(m.memberNo)),note:'Read-only reconciliation. No automatic writes or deletions.'}}
+// Kernlogik: EEGFaktura-Daten lesen, auf das EDA-Energiedaten-Layout von eegabrechnung abbilden,
+// Stammdaten lesend abgleichen. Keine Netzwerkzugriffe in diesem Modul (testbar).
+import crypto from 'node:crypto';
+
+// Spaltenueberschriften, die eegabrechnung (importer/energiedaten.go, classifyColumn) erkennt.
+export const headers = {
+  totalC: 'Gesamtverbrauch lt. Messung (bei Teilnahme gem. Erzeugung) [KWH]',
+  community: 'Anteil gemeinschaftliche Erzeugung [KWH]',
+  self: 'Eigendeckung gemeinschaftliche Erzeugung [KWH]',
+  totalG: 'Gesamte gemeinschaftliche Erzeugung [KWH]',
+  residual: 'Restüberschuss bei EG und je ZP [KWH]',
+};
+
+const QUARTER_HOUR = 900_000;
+const DAY = 86_400_000;
+const QUALITY_LEVELS = ['L0', 'L1', 'L2', 'L3'];
+
+export function peopleOf(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (Array.isArray(raw?.participants)) return raw.participants;
+  if (Array.isArray(raw?.data)) return raw.data;
+  return [];
+}
+
+export function meterMap(people) {
+  const result = new Map();
+  for (const p of people) {
+    for (const m of p.meters || []) {
+      if (!m.meteringPoint) continue;
+      const id = String(m.meteringPoint).trim().toUpperCase();
+      const direction = String(m.direction || '').toUpperCase();
+      const existing = result.get(id);
+      if (existing && existing.direction !== direction) throw Error(`Conflicting direction ${id}`);
+      // Mehrfachteilnahme: Zaehlpunkt erscheint bei mehreren Teilnehmern -> alle Mitgliedsnummern behalten.
+      const memberNos = existing ? existing.memberNos : [];
+      if (p.participantNumber && !memberNos.includes(String(p.participantNumber))) memberNos.push(String(p.participantNumber));
+      result.set(id, { direction, memberNos, factor: m.partFact, status: m.status || p.status });
+    }
+  }
+  return result;
+}
+
+export function normRaw(raw) {
+  if (!raw) return [];
+  if (!Array.isArray(raw)) {
+    if (Array.isArray(raw.meteringPoints)) raw = raw.meteringPoints;
+    else if (Array.isArray(raw.data)) raw = raw.data;
+    else if (raw.data && typeof raw.data === 'object' && !raw.direction) raw = raw.data;
+  }
+  const pairs = Array.isArray(raw) ? raw.map(x => [x?.meteringPoint || x?.meter || x?.id || x?.cp, x]) : Object.entries(raw);
+  return pairs
+    .filter(([id, o]) => id && o && typeof o === 'object')
+    .map(([id, o]) => ({
+      meter: String(id).trim().toUpperCase(),
+      data: (o.data || o.values || []).map(d => Array.isArray(d)
+        ? { ts: d[0], value: d.slice(1), qov: [] }
+        : { ts: d.ts ?? d.timestamp ?? d.t, value: Array.isArray(d.value) ? d.value : [d.value], qov: d.qov || [] }),
+    }));
+}
+
+// Zeitstempel -> ISO-UTC. Sekunden werden in Millisekunden umgerechnet.
+export function toMillis(t) {
+  let n = typeof t === 'string' && !/^\d+$/.test(t) ? Date.parse(t) : Number(t);
+  if (!Number.isFinite(n)) throw Error(`Invalid timestamp ${t}`);
+  if (n < 1e11) n *= 1000;
+  if (n % QUARTER_HOUR !== 0) throw Error(`Not 15-min aligned ${t}`);
+  return n;
+}
+export function iso(t) { return new Date(toMillis(t)).toISOString(); }
+
+export function mapReading(id, d, meta, mapping) {
+  const dir = meta?.direction;
+  if (!['GENERATION', 'CONSUMPTION'].includes(dir)) throw Error(`Unknown direction ${id}`);
+  const m = dir === 'GENERATION' ? mapping?.generation : mapping?.consumption;
+  // Ohne Gesamtkanal wuerde eine leere Zelle entstehen, die der Go-Importer als 0 liest.
+  if (!Number.isInteger(m?.total)) throw Error(`mapping.${dir === 'GENERATION' ? 'generation' : 'consumption'}.total must be a channel index`);
+  const keys = dir === 'GENERATION' ? ['total', 'residual'] : ['total', 'community', 'self'];
+  const row = { meter: id, direction: dir, ts: iso(d.ts), quality: '' };
+  for (const key of keys) {
+    const idx = m[key];
+    if (idx === null || idx === undefined) { row[key] = null; continue; }
+    if (!Number.isInteger(idx) || idx < 0 || idx >= d.value.length) throw Error(`Bad ${key} index ${id}`);
+    const raw = d.value[idx];
+    if (raw === null || raw === undefined || raw === '') throw Error(`Missing ${key} value ${id} ${row.ts}`);
+    const v = Number(raw);
+    if (!Number.isFinite(v) || v < 0) throw Error(`Bad ${key} value ${id} ${row.ts}`);
+    row[key] = v;
+  }
+  const q = d.qov?.[m.total];
+  const quality = mapping?.quality?.qovToLevel?.[String(q)];
+  if (quality) {
+    if (!QUALITY_LEVELS.includes(quality)) throw Error(`Invalid quality ${quality}`);
+    row.quality = quality;
+  }
+  return row;
+}
+
+// Breites EDA-Layout: Zeile 1 Zaehlpunkte, Zeile 2 Metercodes, Zeile 3 Richtung, danach Zeitreihen.
+// Zeitstempel werden als UTC-Wandzeit geschrieben; eegabrechnung parst ohne Zone (= UTC) und
+// speichert EDA-XML-Messwerte ebenfalls als UTC-Zeitpunkte -> konsistent, keine DST-Mehrdeutigkeit.
+export function matrix(rows) {
+  const ids = [...new Set(rows.map(r => r.meter))].sort();
+  const specs = [];
+  for (const id of ids) {
+    const own = rows.filter(r => r.meter === id);
+    const dir = own[0].direction;
+    specs.push({ id, dir, key: 'total', header: dir === 'GENERATION' ? headers.totalG : headers.totalC });
+    const extra = dir === 'GENERATION' ? ['residual'] : ['community', 'self'];
+    for (const key of extra) {
+      const present = own.filter(r => r[key] !== null && r[key] !== undefined).length;
+      if (present === 0) continue;
+      // Teilweise fehlende Werte wuerden als leere Zelle = 0 importiert.
+      if (present !== own.length) throw Error(`Channel ${key} incomplete for ${id}; cannot represent missing value as zero`);
+      specs.push({ id, dir, key, header: headers[key] });
+    }
+  }
+  const quality = rows.some(r => r.quality);
+  const h1 = ['MeteringpointID'], h2 = ['Metercode'], h3 = ['direction'];
+  for (const s of specs) {
+    h1.push(s.id); h2.push(s.header); h3.push(s.dir);
+    if (quality) { h1.push('MM'); h2.push(''); h3.push(''); }
+  }
+  const lookup = new Map();
+  for (const r of rows) {
+    const k = r.ts + '|' + r.meter;
+    if (lookup.has(k)) throw Error('Duplicate ' + k);
+    lookup.set(k, r);
+  }
+  const result = [h1, h2, h3];
+  for (const ts of [...new Set(rows.map(r => r.ts))].sort()) {
+    const line = [ts.replace('T', ' ').replace(/\.\d{3}Z$/, '')];
+    for (const s of specs) {
+      const r = lookup.get(ts + '|' + s.id);
+      if (!r) throw Error(`Missing interval ${ts} for ${s.id}; cannot represent missing reading as zero`);
+      line.push(r[s.key]);
+      if (quality) line.push(r.quality || '');
+    }
+    result.push(line);
+  }
+  return result;
+}
+
+// Inhaltlicher Fingerabdruck fuer das Importjournal. Die XLSX-Datei selbst enthaelt
+// Erstellungszeitstempel und ist daher bei jedem Lauf anders.
+export function dataFingerprint(eegId, rows) {
+  const canonical = JSON.stringify([eegId, matrix(rows)]);
+  return crypto.createHash('sha256').update(canonical).digest('hex');
+}
+
+// ---- Zeitfenster: ganze Tage in Europe/Vienna ----
+
+function viennaOffset(ms) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Europe/Vienna', hourCycle: 'h23',
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).formatToParts(new Date(ms)).map(p => [p.type, p.value]));
+  const asUtc = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second);
+  return asUtc - ms;
+}
+
+// UTC-Zeitpunkt von 00:00 Wiener Zeit am Kalendertag 'YYYY-MM-DD'.
+export function viennaMidnight(date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw Error(`Invalid date ${date}`);
+  const [y, m, d] = date.split('-').map(Number);
+  const guess = Date.UTC(y, m - 1, d);
+  let ms = guess - viennaOffset(guess);
+  ms = guess - viennaOffset(ms);
+  return ms;
+}
+
+export function viennaDate(ms) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Vienna' }).format(new Date(ms));
+}
+
+function addDays(date, n) {
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
+
+// Liefert Abrufpakete [from,to) an Wiener Mitternacht ausgerichtet. Standard-Ende ist heute 00:00,
+// damit der noch unvollstaendige laufende Tag nicht als "fehlendes Intervall" abbricht.
+export function dayWindows({ days = 7, batchDays = 7, startDate, endDate, now = Date.now() } = {}) {
+  const step = Math.max(1, Math.min(31, Number(batchDays) || 7));
+  const end = endDate || viennaDate(now);
+  let start = startDate;
+  if (!start) start = addDays(end, -Math.max(1, Math.min(365, Number(days) || 7)));
+  if (viennaMidnight(start) >= viennaMidnight(end)) throw Error('startDate must be before endDate');
+  const windows = [];
+  for (let d = start; viennaMidnight(d) < viennaMidnight(end);) {
+    let next = addDays(d, step);
+    if (viennaMidnight(next) > viennaMidnight(end)) next = end;
+    windows.push({ label: d, from: viennaMidnight(d), to: viennaMidnight(next) });
+    d = next;
+  }
+  return windows;
+}
+
+// ---- Lesender Stammdatenabgleich ----
+// Kein Abgleich ueber Namen; widerspruechliche Identitaeten werden nie automatisch zugeordnet.
+
+const normalizedKey = key => String(key).replace(/[^a-z0-9]/gi, '').toLowerCase();
+// eegabrechnung liefert die Mitgliedsnummer als "mitglieds_nr" (handler/eeg.go, memberWithMeterPoints).
+const idKeys = new Set(['mitgliedsnr', 'mitgliedsnummer', 'mitgliednummer', 'membernumber', 'memberno', 'membernr', 'participantnumber']);
+// Zaehlpunkte stecken in "meter_points[].meter_id".
+const meterKeys = new Set(['meterid', 'meteringpoint', 'meteringpointid', 'meterpoint', 'zaehlpunkt', 'zaehlpunktnummer', 'zaehlpunktnr']);
+const arrayKeys = new Set(['meterpoints', 'meters', 'meteringpoints', 'zaehlpunkte']);
+const str = value => value == null ? '' : String(value).trim().toUpperCase();
+
+function fields(obj, keys) {
+  if (!obj || typeof obj !== 'object') return [];
+  return Object.entries(obj)
+    .filter(([k, v]) => keys.has(normalizedKey(k)) && v != null && typeof v !== 'object')
+    .map(([, v]) => str(v)).filter(Boolean);
+}
+
+function targetMeters(obj) {
+  const ids = new Set(fields(obj, meterKeys));
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (!arrayKeys.has(normalizedKey(k)) || !Array.isArray(v)) continue;
+    for (const x of v) {
+      if (typeof x === 'string') ids.add(str(x));
+      else for (const id of fields(x, meterKeys)) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+export function reconcile(people, targetResponse) {
+  const targets = Array.isArray(targetResponse) ? targetResponse
+    : Array.isArray(targetResponse?.members) ? targetResponse.members
+    : Array.isArray(targetResponse?.data) ? targetResponse.data : [];
+  const targetIndex = new Map(), meterIndex = new Map();
+  const push = (map, key, i) => { const a = map.get(key) || []; if (!a.includes(i)) a.push(i); map.set(key, a); };
+  targets.forEach((t, i) => {
+    for (const key of fields(t, idKeys)) push(targetIndex, key, i);
+    for (const meter of targetMeters(t)) push(meterIndex, meter, i);
+  });
+
+  const matches = [], unmatched = [], ambiguous = [];
+  for (const p of people) {
+    const number = str(p.participantNumber);
+    const sourceMeters = [...new Set((p.meters || []).map(m => str(m.meteringPoint)).filter(Boolean))];
+    const byNumber = number ? (targetIndex.get(number) || []) : [];
+    const byMeter = [...new Set(sourceMeters.flatMap(m => meterIndex.get(m) || []))];
+    let candidates = byNumber.length ? byNumber : byMeter;
+    if (byNumber.length === 1 && byMeter.some(i => i !== byNumber[0])) candidates = [...new Set([...byNumber, ...byMeter])];
+    const row = { memberNo: number, meterCount: sourceMeters.length };
+    if (candidates.length === 1) {
+      const target = targets[candidates[0]];
+      const tm = targetMeters(target);
+      matches.push({
+        ...row,
+        targetId: target?.id ?? null,
+        method: byNumber.length ? 'memberNumber' : 'meteringPoint',
+        metersMissingInTarget: sourceMeters.filter(m => !tm.has(m)),
+      });
+    } else if (candidates.length > 1) ambiguous.push({ ...row, candidateCount: candidates.length });
+    else unmatched.push(row);
+  }
+  return {
+    sourceCount: people.length, targetCount: targets.length,
+    matched: matches.length, ambiguousCount: ambiguous.length, unmatchedCount: unmatched.length,
+    matches, ambiguous, unmatched,
+    note: 'Read-only reconciliation. Unmatched does not mean missing. No create/update/delete.',
+  };
+}

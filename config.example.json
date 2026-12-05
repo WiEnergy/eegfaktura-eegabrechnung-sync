@@ -10,6 +10,8 @@
   ],
   "days": 7,
   "batchDays": 7,
+  "startDate": null,
+  "endDate": null,
   "mode": "preview",
   "outputDir": "/app/output",
   "mapping": {
@@ -26,16 +28,11 @@
       "qovToLevel": {}
     }
   },
-  "import": {
-    "fileField": "file"
-  },
   "write": {
-    "verifiedGoHandler": false,
     "verifiedQualityMapping": false,
     "verifiedTimezone": false,
     "verifiedGenerationMapping": false,
     "verifiedMemberReconciliation": false,
-    "strategyField": null,
-    "strategyValue": null
+    "conflictMode": "skip"
   }
 }

@@ -1,14 +1,12 @@
-# EEGFaktura Sync - release candidate
+# Release Notes
 
-This is a deployable, GitHub-ready Docker integration with a safe preview default, API read access, metering XLSX conversion, member reconciliation, and an import endpoint guarded by explicit safety checks. It is NOT certified for billing or production writes. The missing generation residual and QOV mapping, timezone/DST semantics, member upserts and multipart write schema cannot be honestly certified from the supplied evidence.
+## 2.2.0 (Dezember 2026)
+Fehlerbehebungen nach Code-Review gegen den eegabrechnung-Quellcode, Details in REVIEW.md:
+Mitgliederabgleich ueber `mitglieds_nr`, Konfliktstrategie als `?mode=`, kein automatischer
+Wiederholversuch beim Upload, inhaltsbasiertes Importjournal, Tagesfenster in Europe/Vienna,
+keine leeren Zellen mehr als 0, report.json auch bei Abbruch.
 
-## Deployment
-- Keep existing `.env` and `config.json` private; do not upload personal XLSX files to GitHub.
-- Upload source files to the repository root, pull, build and run `docker compose run --rm eegfaktura-sync`.
-- Keep `mode: preview` until the billing-specific validations and live integration tests are complete.
-- Never set `verified*` flags without independently verifying their respective conditions.
+Konfigurationsaenderung: `write.strategyField`, `write.strategyValue`, `write.verifiedGoHandler`
+und `import.fileField` entfallen; neu `write.conflictMode` (`skip`/`overwrite`), optional `startDate`/`endDate`.
 
-## Checks
-- `node --check sync.mjs`
-- `node --test tests/*.test.mjs`
-- Test live preview and compare row counts, quality, generation, timestamps and reconciled members before writing.
+Weiterhin NICHT fuer Abrechnung oder produktive Schreibimporte freigegeben (PRODUCTION-READINESS.md).
