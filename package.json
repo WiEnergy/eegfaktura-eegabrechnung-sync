@@ -1,1 +1,1 @@
-{"name":"eegfaktura-eegabrechnung-sync","version":"1.0.0-rc1","type":"module","private":true,"engines":{"node":">=22"},"scripts":{"start":"node sync.mjs","test":"node --test tests/*.test.mjs"},"dependencies":{"exceljs":"^4.4.0"}}
+{"name":"eegfaktura-eegabrechnung-sync","version":"1.1.0","private":true,"type":"module","engines":{"node":">=22"},"scripts":{"start":"node sync.mjs","test":"node --test tests/*.test.mjs"},"dependencies":{"exceljs":"^4.4.0"}}

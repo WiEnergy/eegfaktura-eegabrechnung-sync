@@ -1,47 +1,41 @@
-# EEGFaktura -> eegabrechnung, v1.0.0-rc1
+# EEGFaktura -> eegabrechnung, v1.1
 
-**Status: vollstaendiger Test-/Preview-Code, NICHT produktiver Schreibimport.**
+GitHub-fertiges Docker-Projekt mit Stammdatenexport, Energieabruf, EDA-XLSX-Konvertierung und vorhandener eegabrechnung-Importvorschau.
 
-Die bereits bestaetigte Preview-API von eegabrechnung wird mit einem EDA-kompatiblen XLSX-Format angesprochen. Der Quellcode bewahrt alle drei EEGFaktura-Kanaele und qov fuer ein konfigurierbares Mapping. Ohne fachlich bestaetigte Kanal- und Qualitaetszuordnung werden unbekannte Felder bewusst NICHT erfunden.
+## Status
+**Preview-only. Keine produktiven Schreibimporte.** Der vorhandene API-Import wurde beim Nutzer mit 59.136 Zeilen erfolgreich in der Vorschau geprüft. Diese Version nutzt die aus dem EEGFaktura-Energie-Report ermittelten Verbrauchskanäle `value[0] = Gesamtverbrauch`, `value[1] = Anteil gemeinschaftliche Erzeugung`, `value[2] = Eigendeckung`. Für Erzeuger ist `value[0]` als Gesamterzeugung vorgesehen; die Zuordnung des Restüberschusses ist noch nicht mit einer Generation-API-Probe verifiziert. QOV->L0-L3, Zeitzone/DST und Stammdaten-Write-Schema sind ebenfalls nicht bestätigt. Es wäre fahrlässig, hier automatische Buchungen freizugeben.
 
-## Installation / GitHub
+## Auf GitHub
+Alle Dateien dieses Ordners in das Root eines **privaten** Repositories legen. `.env`, `config.json`, `output/` nicht committen. Die beiden vom Nutzer gelieferten Excel-Dateien enthalten personenbezogene Daten und dürfen **nicht** in das Repository.
 
-Dieses Verzeichnis in ein privates GitHub-Repository hochladen (Dateien im Repository-Root). `.env`, `config.json` und `output/` niemals committen.
-
+## Server
 ```bash
 cd /srv/eegfaktura-eegabrechnung-sync
-# Vorhandene .env und config.json sichern und erhalten.
 cp .env .env.backup
 cp config.json config.json.backup
-# Aktualisierten Projektcode aus GitHub beziehen:
-git pull
-# Neue Felder aus config.example.json in die vorhandene config.json uebernehmen:
-# mode: "preview" und mapping: {...} wie in der Vorlage
+# Nach Upload ins Repository: git pull
+# In config.json: mode=preview und mapping aus config.example.json uebernehmen.
 mkdir -p output
 chown 1000:1000 output
 chmod 700 output
 chmod 600 .env config.json
-docker compose build eegfaktura-sync
+docker compose build --no-cache eegfaktura-sync
 docker compose run --rm eegfaktura-sync
 cat output/report.json
 ```
 
-Das Docker-Netz `app_default` und der API-Hostname `app-eegabrechnung-api-1:8080` entsprechen der vom Nutzer gezeigten Installation. Wenn der Service umbenannt wird, `targetBase` anpassen.
+Das Docker-Netz `app_default` und Ziel `app-eegabrechnung-api-1:8080` entsprechen der bekannten Installation.
 
-## Was funktioniert
-- Basic Auth + X-Tenant EEGFaktura, Ziel-Login und EEG-ID-Abgleich.
-- Stammdaten werden vollständig als JSON gesichert (59 Teilnehmer / 90 Zählpunkte im letzten Test), aber noch nicht automatisch in das Ziel geschrieben.
-- Abfrage der Viertelstundenwerte je Tenant, bis zu 50 Zählpunkte je Anfrage, Zeitfenster maximal 31 Tage.
-- Originalkanäle `value` und `qov` werden normalisiert, anschließend nach konfigurierbarem Mapping in EDA-XLSX-Spalten transformiert.
-- Vorhandene Ziel-Preview-API wird aufgerufen, Ergebnisse in `output/report.json` dokumentiert.
-- Expliziter Schreibschutz: `mode` muss `preview` sein. Kein produktiver Import-Endpunkt wird aufgerufen.
+## Datenmodell
+- EEGFaktura `/api/master/masterdata`: Mitglieder und Zaehlpunkte, inkl. Richtung, Status, Faktor. Unveraendert in `output/<tenant>-master.json` gesichert.
+- EEGFaktura `/energystore/query/rawdata`: drei Verbrauchskanaele pro 15-Minutenwert; bei Erzeugern Residualzuordnung noch offen.
+- XLSX `Energiedaten`: `MeteringpointID`, `Metercode`, `direction`, anschliessend Zeitstempel; Spalten je Zaehlpunkt.
+- Keine Annahme einer Qualitaetsstufe: unbekannte QOV-Codes werden nicht als L0-L3 ausgegeben.
+- Alle Gemeinschaften koennen konfiguriert werden; ein globaler EEGFaktura-Tenant-Listing-Endpunkt ist bisher nicht nachgewiesen.
 
-## Vor produktivem Import offen
-1. Fachliche Bestätigung: `value[1]`, `value[2]` bei Verbrauchern und Residualwert bei Erzeugern. Nicht allein aus einer Datenprobe ableiten.
-2. `qov`-Codes fachlich gegen L0-L3 abgleichen. Leere Qualitaet kann beim Ziel zu L0 werden; das ist fuer Abrechnung NICHT akzeptiert.
-3. Go `parseDateTime` verwendet `time.Parse` ohne Zeitzone: UTC-/Lokalzeit und DST mit Netzbetreiberwerten abgleichen.
-4. Mitglieder/Zaehlpunkte/Teilnahmefaktoren: konkrete Ziel-API-Requestschemas, Identitaetsabgleich und Status-/Historienlogik pruefen und implementieren.
-5. Produktiven Upload inkl. Overwrite/Skip-Strategie und Schutz abgeschlossener Abrechnungslaeufe gegen den aktuellen Go-Handler verifizieren.
-6. Globale EEGFaktura-Tenant-Discovery ist nicht bestaetigt. `communities` enthaelt daher explizite Zuordnungen.
-
-Der bisherige Nutzer-Test mit 59.136 Preview-Zeilen bestaetigt nur die grundsaetzliche XLSX-Layoutkompatibilitaet, nicht die fachliche Vollstaendigkeit.
+## Produktivfreigabe: fehlende Nachweise
+1. Erzeugungszaehlpunkt mit `value` und EDA-Report vergleichen, Residualwert verifizieren.
+2. QOV-Codes mit EDA-Qualitaetsstufen und Go-Importer abgleichen.
+3. Zeitstempel/DST gegen EDA-Report vergleichen (Go `time.Parse` ohne Zeitzone).
+4. Ziel-API-Payloads fuer Mitglieder, Zaehlpunkte und Teilnahmehistorie verifizieren, dann idempotenten Stammdatenimport implementieren.
+5. Import-Handler fuer Konfliktstrategie und Sperre finalisierter Abrechnungen pruefen, dann Write-Modus mit expliziter Freigabe implementieren.

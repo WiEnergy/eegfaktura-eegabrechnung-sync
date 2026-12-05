@@ -1,18 +1,15 @@
 {
   "sourceBase": "https://eegfaktura.at",
   "targetBase": "http://app-eegabrechnung-api-1:8080",
-  "communities": [
-    {"tenant": "RC104940", "ecId": "AT0010000000RC104940000000000709", "targetEegId": "abbb36c6-299c-402e-975c-a512df1c33d7"}
-  ],
+  "communities": [{"tenant":"RC104940","ecId":"AT00100000000RC104940000000000709","targetEegId":"abbb36c6-299c-402e-975c-a512df1c33d7"}],
   "days": 7,
   "batchDays": 7,
   "outputDir": "/app/output",
   "mode": "preview",
   "mapping": {
-    "consumption": {"total": 0, "community": null, "self": null},
-    "generation": {"total": 0, "residual": null},
-    "quality": {"qovToLevel": {}}
+    "consumption": {"total":0,"community":1,"self":2},
+    "generation": {"total":0,"residual":null},
+    "quality": {"qovToLevel":{}}
   },
-  "import": {"fileField": "file", "strategyField": null, "strategyValue": null},
-  "requireCompleteMappingForWrite": true
+  "import": {"fileField":"file"}
 }
