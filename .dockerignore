@@ -3,4 +3,3 @@ config.json
 output
 node_modules
 .git
-*.log
