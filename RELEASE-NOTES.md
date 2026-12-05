@@ -1,5 +1,10 @@
 # Release Notes
 
+## 2.3.1 (Dezember 2026)
+- `compare.mjs` wertet auch EEGFaktura-Energy-Reports aus: Report-Layout, Gemeinschaftsueberschuss als
+  Restueberschuss, zusammengezaehlte Oktober-Stunde wird ausgeklammert, qov gegen Summary-Zaehlungen.
+- Mehrdeutige Kanaele (identische Werte in zwei Kanaelen) werden korrekt gewertet.
+
 ## 2.3.0 (Dezember 2026)
 - Neu: `compare.mjs` vergleicht einen EDA-Export mit den EEGFaktura-Rohdaten und schlaegt Kanal-,
   Restueberschuss- und Qualitaets-Mapping vor; erkennt Zeitversatz (Wiener Zeit/UTC, Intervallbeginn/-ende).

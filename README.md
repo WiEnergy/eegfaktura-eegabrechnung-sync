@@ -1,6 +1,6 @@
 **WICHTIG: NICHT PRODUKTIONSFREIGEGEBEN. Siehe PRODUCTION-READINESS.md.**
 
-# EEGFaktura -> eegabrechnung Sync v2.3.0
+# EEGFaktura -> eegabrechnung Sync v2.3.1
 
 Liest Stammdaten und Viertelstundenwerte aus EEGFaktura, erzeugt daraus EDA-kompatible
 Energiedaten-XLSX fuer eegabrechnung, ruft die Import-Vorschau auf und gleicht Mitglieder
@@ -50,20 +50,25 @@ cat output/report.json
 Docker-Netz `app_default` und API-Host `app-eegabrechnung-api-1:8080` entsprechen der zuletzt bestaetigten Installation.
 
 ## Mapping pruefen: Vergleich mit einem EDA-Export
-`compare.mjs` legt einen EDA-Energiedaten-Export (XLSX aus dem EDA-Portal oder dem Netzbetreiber)
-ueber die EEGFaktura-Rohdaten desselben Zeitraums. Es ermittelt, welcher Rohkanal welcher EDA-Spalte
+`compare.mjs` legt einen EDA-Energiedaten-Export oder einen EEGFaktura-Energy-Report
+(`<TENANT>-Energy-Report-<von>_<bis>.xlsx`) ueber die EEGFaktura-Rohdaten desselben Zeitraums.
+Beim EEGFaktura-Report werden zusaetzlich die Qualitaetszaehlungen aus dem Summary-Blatt ausgewertet. Es ermittelt, welcher Rohkanal welcher EDA-Spalte
 entspricht (inkl. Restueberschuss bei Erzeugern), die Zeitlage der Zeitstempel und die Zuordnung
 qov -> L0-L3. Nur lesend, braucht nur die EEGFaktura-Zugangsdaten.
 
 ```bash
-cp ~/eda-export.xlsx output/          # Export mit Verbrauchern UND Erzeugern, ideal ueber Ende Maerz/Oktober
+cp ~/RC104940-Energy-Report-20261001_20261031.xlsx output/   # ideal ein Monat mit Zeitumstellung
 docker compose build eegfaktura-sync
-docker compose run --rm eegfaktura-sync node compare.mjs /app/output/eda-export.xlsx
+docker compose run --rm eegfaktura-sync node compare.mjs /app/output/RC104940-Energy-Report-20261001_20261031.xlsx
 ```
 
 Ausgabe: Vorschlag fuer `mapping` in `config.json` plus Details in `output/<TENANT>-compare-report.json`.
 Ein Vorschlag mit 100 % Uebereinstimmung ist der Nachweis fuer `verifiedGenerationMapping` bzw.
 `verifiedQualityMapping`; Werte unter 100 % oder "kein eindeutiger Kanal" erst klaeren.
+
+**EEGFaktura-Reports nicht direkt in eegabrechnung importieren.** Sie enthalten Wiener Ortszeit,
+eegabrechnung liest XLSX-Zeiten als UTC (Versatz 1-2 h), und die doppelte Oktober-Stunde ist
+zusammengezaehlt. Der Sync nutzt deshalb die Rohdaten-API mit echten Zeitstempeln.
 
 ## Bisher bestaetigt
 - EEGFaktura RC104940: 59 Teilnehmer, 90 Zaehlpunkte, 59.136 Viertelstundenwerte;

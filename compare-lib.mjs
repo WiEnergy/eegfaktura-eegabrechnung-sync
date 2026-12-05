@@ -86,7 +86,7 @@ export function parseEda(rows) {
   }
 
   const times = [];
-  const seen = new Set();
+  const seen = new Map();
   for (let r = codeRow + 1; r < rows.length; r++) {
     const row = rows[r];
     const wall = parseWall(row?.[0]);
@@ -94,9 +94,10 @@ export function parseEda(rows) {
     // Doppelte Stunde im Oktober: erstes Auftreten = Sommerzeit.
     let vienna = viennaLocalToUtc(wall);
     const alt = vienna - 3_600_000;
-    if (!seen.has(wall) && alt + viennaOffset(alt) === wall) vienna = alt;
-    seen.add(wall);
-    times.push({ utc: wall, vienna });
+    const ambiguous = alt + viennaOffset(alt) === wall;
+    if (!seen.has(wall) && ambiguous) vienna = alt;
+    seen.set(wall, (seen.get(wall) || 0) + 1);
+    times.push({ utc: wall, vienna, ambiguous });
     for (const c of columns) {
       c.values.push(number(row[c.col]));
       const q = c.qualCol >= 0 ? text(row[c.qualCol]).toUpperCase() : (String(text(row[c.col])).split(/\s+/)[1] || '');
@@ -104,14 +105,17 @@ export function parseEda(rows) {
     }
   }
   if (!times.length) throw Error('EDA-Datei: keine Datenzeilen gefunden');
-  return { times, columns };
+  // Doppelte Oktober-Stunde nur einmal vorhanden (EEGFaktura-Report summiert sie): nicht vergleichbar.
+  let skipped = 0;
+  for (const t of times) if (t.ambiguous && seen.get(t.utc) === 1) { t.skip = true; skipped++; }
+  return { times, columns, skippedAmbiguous: skipped };
 }
 
 const close = (a, b) => Math.abs(a - b) <= Math.max(0.0005, Math.abs(b) * 0.001);
 
 // raw: Map Zaehlpunkt -> Map ts(ms UTC) -> { value: [], qov: [] }
 // directions: Map Zaehlpunkt -> 'CONSUMPTION' | 'GENERATION'
-export function analyze(eda, raw, directions) {
+export function analyze(eda, raw, directions, summary = new Map()) {
   const usable = eda.columns.filter(c => raw.has(c.meter));
   const stats = usable.map(c => {
     const nonNull = c.values.filter(v => v !== null);
@@ -127,7 +131,7 @@ export function analyze(eda, raw, directions) {
       const series = raw.get(s.c.meter);
       const compared = [], matched = [];
       s.c.values.forEach((v, i) => {
-        if (v === null) return;
+        if (v === null || eda.times[i].skip) return;
         const rec = series.get(eda.times[i][mode] + shift * MINUTE);
         if (!rec) return;
         rec.value.forEach((rv, ch) => {
@@ -155,7 +159,10 @@ export function analyze(eda, raw, directions) {
     const { compared, matched } = s.byOffset[bestKey];
     const rates = compared.map((n, ch) => n ? (matched[ch] || 0) / n : 0);
     const best = rates.reduce((b, r, ch) => r > rates[b] ? ch : b, 0);
+    // Gleichstand (z. B. Anteil == Eigendeckung in allen Intervallen): alle gleich guten Kanaele merken.
+    const tied = rates.map((r, ch) => [r, ch]).filter(([r]) => rates.length && Math.abs(r - rates[best]) < 1e-12).map(([, ch]) => ch);
     return {
+      tiedChannels: tied,
       meter: s.c.meter, direction: directions.get(s.c.meter) || s.c.direction, header: s.c.header, kind: s.c.kind,
       compared: compared[best] || 0, bestChannel: rates.length ? best : null, rate: rates[best] ?? 0,
       rates: rates.map(r => Math.round(r * 10000) / 10000),
@@ -171,10 +178,10 @@ export function analyze(eda, raw, directions) {
     g.columns++;
     if (!c.conclusive) { g.inconclusive++; continue; }
     if (c.bestChannel === null || c.rate < 0.95) { g.votes.none = (g.votes.none || 0) + 1; continue; }
-    g.votes[c.bestChannel] = (g.votes[c.bestChannel] || 0) + 1;
+    for (const ch of c.tiedChannels) g.votes[ch] = (g.votes[ch] || 0) + 1;
   }
   for (const g of Object.values(groups)) {
-    const [top, n] = Object.entries(g.votes).sort((a, b) => b[1] - a[1])[0] || [];
+    const [top, n] = Object.entries(g.votes).sort((a, b) => b[1] - a[1] || (a[0] === 'none') - (b[0] === 'none'))[0] || [];
     const voted = g.columns - g.inconclusive;
     g.channel = top !== undefined && top !== 'none' ? Number(top) : null;
     g.agreement = voted ? n / voted : 0;
@@ -188,7 +195,7 @@ export function analyze(eda, raw, directions) {
     if (ch === null || ch === undefined) continue;
     const series = raw.get(s.c.meter);
     s.c.quality.forEach((q, i) => {
-      if (!q) return;
+      if (!q || eda.times[i].skip) return;
       const rec = series.get(eda.times[i][mode] + shift * MINUTE);
       if (!rec) return;
       const key = String(rec.qov?.[ch] ?? '(leer)');
@@ -197,10 +204,15 @@ export function analyze(eda, raw, directions) {
     });
   }
 
-  return { timing: { mode, shift, scores: global }, columns, groups: Object.values(groups), qualityTable, suggestion: suggest(groups, qualityTable, mode, shift, tiedWithUtc) };
+  const summaryQuality = summary.size ? qualityFromSummary(eda, raw, directions, summary, groups, mode, shift) : null;
+  return {
+    timing: { mode, shift, scores: global, skippedAmbiguousRows: eda.skippedAmbiguous || 0 },
+    columns, groups: Object.values(groups), qualityTable, summaryQuality,
+    suggestion: suggest(groups, qualityTable, mode, shift, tiedWithUtc, summaryQuality),
+  };
 }
 
-function suggest(groups, qualityTable, mode, shift, tiedWithUtc) {
+function suggest(groups, qualityTable, mode, shift, tiedWithUtc, summaryQuality) {
   const ch = (dir, kind) => {
     const g = groups[`${dir}|${kind}`];
     return g && g.channel !== null && g.agreement >= 0.9 ? g.channel : null;
@@ -212,10 +224,14 @@ function suggest(groups, qualityTable, mode, shift, tiedWithUtc) {
     const [level, n] = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
     if (qov !== '(leer)' && n / total >= 0.99) qovToLevel[qov] = level; else unclear.push(qov);
   }
+  if (!Object.keys(qualityTable).length && summaryQuality) {
+    Object.assign(qovToLevel, summaryQuality.mapping);
+    unclear.push(...summaryQuality.unclear);
+  }
   const notes = [];
-  if (mode === 'vienna' && shift === 0) notes.push('EEGFaktura-Zeitstempel bezeichnen dasselbe Intervall wie der EDA-Export (Wiener Zeit). Der Sync schreibt UTC und ist damit konsistent zu EDA-XML-Daten in eegabrechnung.');
-  else if (mode === 'utc' && shift === 0) notes.push('EDA-Export und EEGFaktura stimmen nur ueberein, wenn die EDA-Zeiten als UTC gelesen werden. Bitte pruefen, ob der Export in UTC erstellt wurde.');
-  else notes.push(`Zeitversatz ${shift} min (EDA als ${mode === 'vienna' ? 'Wiener Zeit' : 'UTC'} gelesen): EEGFaktura bezeichnet vermutlich ${shift > 0 ? 'das Intervallende' : 'einen anderen Bezugspunkt'}. Vor einem Import klaeren.`);
+  if (mode === 'vienna' && shift === 0) notes.push('EEGFaktura-Zeitstempel bezeichnen dasselbe Intervall wie die Vergleichsdatei (Wiener Zeit, Intervallbeginn). Der Sync schreibt UTC und ist damit konsistent zu EDA-XML-Daten in eegabrechnung.');
+  else if (mode === 'utc' && shift === 0) notes.push('Datei und EEGFaktura stimmen nur ueberein, wenn die Datei-Zeiten als UTC gelesen werden. Bitte pruefen, ob der Export in UTC erstellt wurde.');
+  else notes.push(`Zeitversatz ${shift} min (Datei-Zeiten als ${mode === 'vienna' ? 'Wiener Zeit' : 'UTC'} gelesen): EEGFaktura bezeichnet vermutlich ${shift > 0 ? 'das Intervallende' : 'einen anderen Bezugspunkt'}. Vor einem Import klaeren.`);
   if (tiedWithUtc) notes.push('Der Zeitraum enthaelt keine Zeitumstellung, Wiener Zeit und UTC sind daher nicht unterscheidbar. Fuer einen eindeutigen Befund einen Export ueber Ende Maerz oder Ende Oktober verwenden.');
   if (residual === null) notes.push('Kein eindeutiger Rohkanal fuer den Restueberschuss gefunden (oder keine Erzeuger in der Datei).');
   if (unclear.length) notes.push(`qov-Werte ohne eindeutige Zuordnung: ${unclear.join(', ')}`);
@@ -228,4 +244,69 @@ function suggest(groups, qualityTable, mode, shift, tiedWithUtc) {
     timestampsMatchAsIs: mode === 'vienna' && shift === 0,
     notes,
   };
+}
+
+// Summary-Blatt eines EEGFaktura-Energy-Reports: je Zaehlpunkt Anzahl Intervalle je Qualitaet.
+export function parseSummary(rows) {
+  const result = new Map();
+  let levels = null;
+  for (const row of rows) {
+    const first = text(row?.[0]);
+    if (/z(ä|ae)hlpunkt$/i.test(first)) {
+      levels = [];
+      (row || []).forEach((c, i) => { const h = text(c).toUpperCase(); if (QUALITY.test(h)) levels.push([i, h]); });
+      continue;
+    }
+    if (!levels || !/^AT\d/i.test(first)) continue;
+    const counts = {};
+    for (const [i, h] of levels) counts[h] = Number(cellValue(row[i])) || 0;
+    result.set(first.toUpperCase(), counts);
+  }
+  return result;
+}
+
+// qov-Haeufigkeiten des Gesamtkanals im Berichtszeitraum gegen die Summary-Zaehlungen halten.
+// Fehlt im Report eine Stufe (meist L1), gilt ihr Wert als Rest = Intervalle - gelistete Stufen.
+function qualityFromSummary(eda, raw, directions, summary, groups, mode, shift) {
+  const first = eda.times[0][mode] + shift * MINUTE;
+  const last = eda.times[eda.times.length - 1][mode] + shift * MINUTE;
+  const pairs = {}; // "qov|Lx" -> { equal, meters }
+  let meters = 0;
+  for (const [meter, counts] of summary) {
+    const series = raw.get(meter);
+    const ch = groups[`${directions.get(meter)}|total`]?.channel;
+    if (!series || ch === null || ch === undefined) continue;
+    const qov = {};
+    let intervals = 0;
+    for (const [ts, rec] of series) {
+      if (ts < first || ts > last) continue;
+      intervals++;
+      const k = String(rec.qov?.[ch] ?? '(leer)');
+      qov[k] = (qov[k] || 0) + 1;
+    }
+    if (!intervals) continue;
+    meters++;
+    const levels = { ...counts };
+    // Annahme: nicht gelistete Normalstufe L1 = Rest der Intervalle.
+    if (!('L1' in levels)) levels.L1 = intervals - Object.values(counts).reduce((a, b) => a + b, 0);
+    for (const [q, n] of Object.entries(qov)) for (const [l, c] of Object.entries(levels)) {
+      if (c === null || c === undefined) continue;
+      const key = `${q}|${l}`;
+      const p = pairs[key] ||= { equal: 0, meters: 0 };
+      p.meters++;
+      if (n === c) p.equal++;
+    }
+  }
+  const mapping = {}, unclear = [];
+  const byQov = {};
+  for (const [key, p] of Object.entries(pairs)) {
+    const [q, l] = key.split('|');
+    if (p.equal / meters >= 0.9) (byQov[q] ||= []).push(l);
+  }
+  const qovs = new Set(Object.keys(pairs).map(k => k.split('|')[0]));
+  for (const q of qovs) {
+    const ls = byQov[q] || [];
+    if (ls.length === 1 && q !== '(leer)') mapping[q] = ls[0]; else unclear.push(q);
+  }
+  return { meters, mapping, unclear, pairs };
 }

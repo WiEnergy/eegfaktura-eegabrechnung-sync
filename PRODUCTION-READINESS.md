@@ -15,6 +15,17 @@ syntaktische Importfaehigkeit.
 - **Qualitaet:** leere Qualitaet wird beim Import zu `L0`.
 - **Mitglieder-API:** Mitgliedsnummer `mitglieds_nr`, Zaehlpunkte `meter_points[].meter_id`.
 
+## Befunde aus den EEGFaktura-Reports RC104940 Oktober/November 2026
+- Zeiten im Report sind Wiener Ortszeit: Der Schwerpunkt der PV-Erzeugung springt am 25.10. um rund
+  1 h (13:10 -> 12:18), der Oktober hat nur 2976 Zeilen, und 25.10. 02:00-02:45 ist doppelt so hoch
+  (beide Stunden summiert).
+- Bei Erzeugern ist "Gesamt/Ueberschusserzeugung, Gemeinschaftsueberschuss" der Netzueberschuss
+  (Restueberschuss): Erzeugung - Ueberschuss - Eigendeckung = 0,000 kWh in beiden Monaten.
+  eegabrechnung wertet diese Spalte genauso aus.
+- Im Report gibt es keine Qualitaet je Intervall, nur Zaehlungen je Zaehlpunkt im Summary (L0/L2/L3).
+- Welcher Rohkanal dem Ueberschuss entspricht und wie qov auf L0-L3 abbildet, zeigt `compare.mjs`
+  mit diesen Reports auf dem Server.
+
 ## Weiterhin nicht verifiziert
 1. Welcher EEGFaktura-Kanal bei Erzeugern den Restueberschuss liefert.
 2. Zuordnung der `qov`-Codes zu L0-L3.

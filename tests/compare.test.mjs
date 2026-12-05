@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
-import { parseEda, analyze, parseWall } from '../compare-lib.mjs';
+import { parseEda, parseSummary, analyze, parseWall } from '../compare-lib.mjs';
 import { viennaMidnight } from '../lib.mjs';
 
 const C = 'AT0010000000000000001000000000001', G = 'AT0010000000000000001000000000002';
@@ -92,4 +92,44 @@ test('parseWall formats', () => {
   assert.equal(parseWall('2026-12-01 00:15'), Date.UTC(2026, 11, 1, 0, 15));
   assert.equal(parseWall('Summe'), null);
   assert.equal(pad(3), '03');
+});
+
+test('EEGFaktura report: summed October hour skipped, surplus used as residual, quality from summary', () => {
+  // Report-Layout: Name/Energy direction/Period-Zeilen, Gemeinschaftsueberschuss statt Restueberschuss,
+  // keine MM-Spalten, doppelte Stunde nur einmal (summiert).
+  const rows = [
+    [],
+    ['MeteringpointID', C, C, C, G, G],
+    ['Name', 'x', 'x', 'x', 'y', 'y'],
+    ['Energy direction', 'CONSUMPTION', 'CONSUMPTION', 'CONSUMPTION', 'GENERATION', 'GENERATION'],
+    ['Period start'], ['Period end'],
+    ['Metercode', 'Gesamtverbrauch lt. Messung (bei Teilnahme gem. Erzeugung) [KWH]', 'Anteil gemeinschaftliche Erzeugung [KWH]', 'Eigendeckung gemeinschaftliche Erzeugung [KWH]',
+      'Gesamte gemeinschaftliche Erzeugung [KWH]', 'Gesamt/Überschusserzeugung, Gemeinschaftsüberschuss [KWH]'],
+    [], [], [],
+  ];
+  const seenWall = new Map();
+  for (const t of stamps) {
+    const w = wallText(t);
+    const c = cons(t), g = gen(t);
+    if (seenWall.has(w)) { const r = seenWall.get(w); [1, 2, 3].forEach((k, i) => { r[k] += c[i]; }); r[4] += g[0]; r[5] += g[2]; continue; }
+    const r = [w, c[0], c[1], c[2], g[0], g[2]];
+    seenWall.set(w, r); rows.push(r);
+  }
+  const eda = parseEda(rows);
+  assert.equal(eda.skippedAmbiguous, 4);
+  const raw = rawFixture();
+  const l2 = [...raw.get(C).values()].filter(v => v.qov[0] === 2).length;
+  const summary = parseSummary([
+    ['Verbrauchszählpunkt', 'Name', 'Beginn', 'Ende', 'Aktiviert', 'vollständig', 'L0', 'L2', 'L3'],
+    [C, 'x', '', '', '', true, null, l2, null],
+    [],
+    ['Einspeisezählpunkt', 'Name', 'Beginn', 'Ende', 'Aktiviert', 'vollständig', 'L0', 'L2', 'L3'],
+    [G, 'y', '', '', '', true, null, l2, null],
+  ]);
+  assert.equal(summary.size, 2);
+  const r = analyze(eda, raw, new Map([[C, 'CONSUMPTION'], [G, 'GENERATION']]), summary);
+  assert.equal(r.timing.mode, 'vienna');
+  assert.equal(r.timing.shift, 0);
+  assert.deepEqual(r.suggestion.mapping.generation, { total: 0, residual: 2 });
+  assert.deepEqual(r.suggestion.mapping.quality.qovToLevel, { 1: 'L1', 2: 'L2' });
 });
