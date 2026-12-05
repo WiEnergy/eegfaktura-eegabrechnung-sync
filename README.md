@@ -1,4 +1,6 @@
-# EEGFaktura -> eegabrechnung Sync v1.2
+**WICHTIG: NICHT PRODUKTIONSFREIGEGEBEN. Siehe PRODUCTION-READINESS.md.**
+
+# EEGFaktura -> eegabrechnung Sync v1.3.0-rc1
 
 **GitHub-ready Preview und Stammdaten-Abgleich. Noch kein freigegebener produktiver Schreibimport.**
 
