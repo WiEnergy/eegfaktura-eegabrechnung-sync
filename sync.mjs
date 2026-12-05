@@ -2,31 +2,37 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
+import {normRaw,timestamp,getPeople,getDirectionMap,mapRow,completeMapping,buildMatrix} from './lib.mjs';
 const cfg=JSON.parse(fs.readFileSync(process.env.SYNC_CONFIG||'/app/config.json','utf8'));
 const base=(cfg.sourceBase||'https://eegfaktura.at').replace(/\/$/,'');
-const dest=(cfg.targetBase||'http://eegabrechnung-api:8080').replace(/\/$/,'');
-const write=cfg.allowWrites===true&&process.env.SYNC_WRITE_CONFIRM==='YES';
+const dest=(cfg.targetBase||'http://app-eegabrechnung-api-1:8080').replace(/\/$/,'');
 const out=cfg.outputDir||'/app/output';fs.mkdirSync(out,{recursive:true});
-const required=['EEGFAKTURA_USER','EEGFAKTURA_PASS','EEGABRECHNUNG_EMAIL','EEGABRECHNUNG_PASSWORD'];
-for(const k of required)if(!process.env[k])throw Error(`${k} fehlt`);
-if(!Array.isArray(cfg.communities)||!cfg.communities.length)throw Error('Keine communities konfiguriert. Automatische Tenant-Discovery ist nicht nachgewiesen.');
+for(const key of ['EEGFAKTURA_USER','EEGFAKTURA_PASS','EEGABRECHNUNG_EMAIL','EEGABRECHNUNG_PASSWORD'])if(!process.env[key])throw Error(`${key} missing`);
+if(!Array.isArray(cfg.communities)||!cfg.communities.length)throw Error('No communities configured: global EEGFaktura tenant discovery is unverified');
+if(cfg.mode!=='preview')throw Error('Only preview mode is released. Import write mode requires verified mapping, API strategy and billing safeguards.');
 const basic='Basic '+Buffer.from(`${process.env.EEGFAKTURA_USER}:${process.env.EEGFAKTURA_PASS}`).toString('base64');
-const auth=(tenant)=>({Authorization:basic,'X-Tenant':tenant,Accept:'application/json','Content-Type':'application/json'});
-async function api(url,options={}){for(let i=0;i<3;i++){let r=await fetch(url,{signal:AbortSignal.timeout(120000),...options});let text=await r.text();if(r.ok){try{return JSON.parse(text)}catch{return text}}if((r.status===429||r.status>=500)&&i<2){await new Promise(resolve=>setTimeout(resolve,3000*(i+1)));continue}throw Error(`${r.status} ${url}: ${text.slice(0,300)}`)}}
+const auth=t=>({Authorization:basic,'X-Tenant':t,Accept:'application/json','Content-Type':'application/json'});
+async function api(url,options={}){for(let i=0;i<3;i++){const response=await fetch(url,{signal:AbortSignal.timeout(120000),...options});const text=await response.text();if(response.ok){try{return JSON.parse(text)}catch{return text}}if((response.status===429||response.status>=500)&&i<2){await new Promise(r=>setTimeout(r,(i+1)*3000));continue}throw Error(`${response.status} ${url}: ${text.slice(0,350)}`)}}
 const login=await api(`${dest}/api/v1/auth/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:process.env.EEGABRECHNUNG_EMAIL,password:process.env.EEGABRECHNUNG_PASSWORD})});
-if(!login.token)throw Error('Ziel-Login lieferte kein token');
+if(!login.token)throw Error('Target login returned no token');
 const bearer={Authorization:`Bearer ${login.token}`};
-const target=await api(`${dest}/api/v1/eegs`,{headers:bearer});
-const targetList=Array.isArray(target)?target:Array.isArray(target.eegs)?target.eegs:Array.isArray(target.data)?target.data:[];
-const normalize=(raw)=>{if(!raw)return [];if(!Array.isArray(raw)){if(Array.isArray(raw.meteringPoints))raw=raw.meteringPoints;else if(Array.isArray(raw.data))raw=raw.data;else if(raw.data&&!raw.direction)raw=raw.data;}const pairs=Array.isArray(raw)?raw.map(x=>[x.meteringPoint||x.meter||x.id||x.cp,x]):Object.entries(raw);return pairs.filter(([mp,x])=>mp&&x&&typeof x==='object').map(([mp,x])=>({meter:String(mp).toUpperCase(),direction:x.direction||x.dir||'',data:(x.data||x.values||[]).map(d=>Array.isArray(d)?{ts:d[0],channels:d.slice(1)}:{ts:d.ts??d.timestamp??d.t,channels:Array.isArray(d.value)?d.value:[d.value]})}));};
-function iso(t){let n=typeof t==='string'&&!/^\d+$/.test(t)?Date.parse(t):Number(t);if(!Number.isFinite(n))throw Error(`Ungültiger Zeitstempel: ${t}`);if(n<1e11)n*=1000;const d=new Date(n);if(Number.isNaN(d.getTime())||n%900000!==0)throw Error(`Nicht im UTC-Viertelstundenraster: ${t}`);return d.toISOString();}
-function listPeople(raw){return Array.isArray(raw)?raw:Array.isArray(raw.participants)?raw.participants:Array.isArray(raw.data)?raw.data:[]}
-async function workbook(rows,file){const wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('Energiedaten');ws.addRow(cfg.xlsxColumns);for(const r of rows)ws.addRow([r.meter,r.ts,r.value,r.quality]);await wb.xlsx.writeFile(file)}
-async function upload(eegId,filename,preview){const form=new FormData();form.append(cfg.uploadField||'file',new Blob([fs.readFileSync(filename)],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),path.basename(filename));if(!preview&&cfg.importStrategyField&&cfg.importStrategyValue)form.append(cfg.importStrategyField,cfg.importStrategyValue);const url=`${dest}/api/v1/eegs/${encodeURIComponent(eegId)}/import/energiedaten${preview?'/preview':''}`;return api(url,{method:'POST',headers:bearer,body:form})}
-const report={createdAt:new Date().toISOString(),writeEnabled:write,communities:[],warnings:[]};
-for(const c of cfg.communities){if(!c.tenant||!c.targetEegId)throw Error('tenant und targetEegId erforderlich');if(!targetList.some(e=>String(e.id)===String(c.targetEegId)))throw Error(`Ziel-EEG ${c.targetEegId} nicht im API-Listing`);const master=await api(`${base}/api/master/masterdata`,{headers:auth(c.tenant)});const people=listPeople(master);const meters=[...new Set(people.flatMap(p=>(p.meters||[]).map(m=>String(m.meteringPoint||'').toUpperCase())).filter(Boolean))];const safe=c.tenant.replace(/[^A-Za-z0-9_-]/g,'_');fs.writeFileSync(path.join(out,`${safe}-master.json`),JSON.stringify(master,null,2),{mode:0o600});const entry={tenant:c.tenant,targetEegId:c.targetEegId,participants:people.length,meters:meters.length,batches:[]};report.communities.push(entry);if(!meters.length){entry.warning='Keine Zählpunkte';continue}
-const days=Math.max(1,Math.min(365,Number(cfg.days)||7)),step=Math.max(1,Math.min(31,Number(cfg.batchDays)||7));const end=Date.now(),start=end-days*86400000;
-for(let from=start;from<end;from+=step*86400000){const to=Math.min(end,from+step*86400000);const rows=[];for(let i=0;i<meters.length;i+=50){const cps=meters.slice(i,i+50).map(meteringPoint=>({meteringPoint}));const raw=await api(`${base}/energystore/query/rawdata`,{method:'POST',headers:auth(c.tenant),body:JSON.stringify({ecId:c.ecId||c.tenant,cps,start:from,end:to})});for(const meter of normalize(raw)){for(const d of meter.data){const channels=d.channels||[];const idx=cfg.energyChannelIndex;if(!Number.isInteger(idx)||idx<0||idx>=channels.length)continue;const v=Number(channels[idx]);if(!Number.isFinite(v)||v<0)continue;rows.push({meter:meter.meter,ts:iso(d.ts),value:v,quality:cfg.quality||''})}}}
-const file=path.join(out,`${safe}-${new Date(from).toISOString().slice(0,10)}.xlsx`);await workbook(rows,file);const b={file:path.basename(file),rows:rows.length};entry.batches.push(b);if(rows.length&&cfg.energyChannelIndex!==null){try{b.preview=await upload(c.targetEegId,file,true)}catch(e){b.previewError=e.message;report.warnings.push(`${c.tenant}: Preview fehlgeschlagen`)}if(write){if(b.previewError)throw Error(`Import blockiert: Preview fehlgeschlagen ${c.tenant}`);if(!cfg.importStrategyField||!cfg.importStrategyValue)throw Error('Schreibmodus erfordert verifizierte importStrategyField/Value');b.import=await upload(c.targetEegId,file,false)}}}
-console.log(`${c.tenant}: ${entry.participants} Teilnehmer, ${entry.meters} Zählpunkte, ${entry.batches.reduce((a,b)=>a+b.rows,0)} Zeilen`)}
-fs.writeFileSync(path.join(out,'report.json'),JSON.stringify(report,null,2),{mode:0o600});console.log('Fertig. Schreibmodus:',write?'AKTIV':'AUS');
+const eegs=await api(`${dest}/api/v1/eegs`,{headers:bearer});
+const targetList=Array.isArray(eegs)?eegs:Array.isArray(eegs.eegs)?eegs.eegs:Array.isArray(eegs.data)?eegs.data:[];
+const report={createdAt:new Date().toISOString(),mode:'preview',writeEnabled:false,completeMapping:completeMapping(cfg.mapping||{}),communities:[],warnings:[]};
+const safeName=t=>String(t).replace(/[^A-Za-z0-9_-]/g,'_');
+async function saveXlsx(rows,file){const wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('Energiedaten');for(const line of buildMatrix(rows))ws.addRow(line);await wb.xlsx.writeFile(file)}
+async function preview(eegId,file){const form=new FormData();form.append(cfg.import?.fileField||'file',new Blob([fs.readFileSync(file)],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),path.basename(file));return api(`${dest}/api/v1/eegs/${encodeURIComponent(eegId)}/import/energiedaten/preview`,{method:'POST',headers:bearer,body:form})}
+for(const c of cfg.communities){if(!c.tenant||!c.targetEegId)throw Error('Each community needs tenant and targetEegId');if(!targetList.some(e=>String(e.id)===String(c.targetEegId)))throw Error(`Target EEG ${c.targetEegId} missing`);
+ const master=await api(`${base}/api/master/masterdata`,{headers:auth(c.tenant)});const people=getPeople(master),directions=getDirectionMap(people),meters=[...directions.keys()];
+ const safe=safeName(c.tenant);fs.writeFileSync(path.join(out,`${safe}-master.json`),JSON.stringify(master,null,2),{mode:0o600});
+ const entry={tenant:c.tenant,targetEegId:c.targetEegId,participants:people.length,meters:meters.length,batches:[]};report.communities.push(entry);
+ const days=Math.max(1,Math.min(365,Number(cfg.days)||7)),batchDays=Math.max(1,Math.min(31,Number(cfg.batchDays)||7));const end=Date.now(),start=end-days*86400000;
+ for(let from=start;from<end;from+=batchDays*86400000){const to=Math.min(end,from+batchDays*86400000),rows=[];for(let i=0;i<meters.length;i+=50){const cps=meters.slice(i,i+50).map(meteringPoint=>({meteringPoint}));const raw=await api(`${base}/energystore/query/rawdata`,{method:'POST',headers:auth(c.tenant),body:JSON.stringify({ecId:c.ecId||c.tenant,cps,start:from,end:to})});for(const meter of normRaw(raw)){if(!directions.has(meter.meter))throw Error(`Unexpected meter ${meter.meter}`);for(const d of meter.data)rows.push(mapRow(meter.meter,d,directions,cfg.mapping||{}))}}
+ const file=path.join(out,`${safe}-${new Date(from).toISOString().slice(0,10)}.xlsx`);const batch={file:path.basename(file),rows:rows.length};entry.batches.push(batch);
+ if(!rows.length){batch.warning='No readings';continue}
+ await saveXlsx(rows,file);try{batch.preview=await preview(c.targetEegId,file);if(batch.preview?.total_rows!==rows.length)report.warnings.push(`${c.tenant}: preview count differs from source`)}catch(e){batch.previewError=e.message;report.warnings.push(`${c.tenant}: preview failed`)}
+ }
+ console.log(`${c.tenant}: ${people.length} participants, ${meters.length} meters, ${entry.batches.reduce((a,b)=>a+b.rows,0)} readings`);
+}
+if(!report.completeMapping)report.warnings.push('Community/self/residual or quality mapping incomplete: billing import NOT permitted');
+fs.writeFileSync(path.join(out,'report.json'),JSON.stringify(report,null,2),{mode:0o600});console.log('Preview finished; no target data written');

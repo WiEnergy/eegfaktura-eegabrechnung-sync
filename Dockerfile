@@ -2,6 +2,6 @@ FROM node:22-alpine
 WORKDIR /app
 COPY package*.json ./
 RUN npm install --omit=dev --no-audit --no-fund
-COPY sync.mjs ./
+COPY sync.mjs lib.mjs ./
 USER node
 CMD ["node","sync.mjs"]
