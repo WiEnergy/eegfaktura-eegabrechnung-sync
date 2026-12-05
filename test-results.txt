@@ -1,0 +1,18 @@
+✔ raw channels preserved (1.287429ms)
+✔ consumption channels mapped (1.150216ms)
+✔ generation residual not fabricated (0.233895ms)
+✔ invalid channel fails (0.309153ms)
+✔ reconciliation is read only (0.490934ms)
+✔ missing interval fails closed (1.340757ms)
+✔ clean preview passes (0.844263ms)
+✔ skipped meters block (0.317435ms)
+✔ conflicts block (0.138793ms)
+✔ write requires explicit approvals (0.228474ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 416.941732
