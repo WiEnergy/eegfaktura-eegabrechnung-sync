@@ -149,7 +149,8 @@ export function meterPayload(m, statusMap) {
     status: statusMap[up(m.status)] || 'ACTIVATED',
     notes: 'Uebernommen aus EEGFaktura',
   };
-  const reg = toDate(m.registeredSince) || toDate(m.activeSince);
+  // Fruehestes der beiden Daten: eegabrechnung nimmt Werte erst ab registriert_seit an.
+  const reg = [toDate(m.activeSince), toDate(m.registeredSince)].filter(Boolean).sort()[0];
   if (reg) payload.registriert_seit = reg;
   const off = toDate(m.inactiveSince);
   if (off && up(m.status) === 'INACTIVE') payload.abgemeldet_am = off;
@@ -160,11 +161,12 @@ export function meterPayload(m, statusMap) {
 
 export function planMasterdata(people, targetResponse, { defaultNameStyle = 'first_last' } = {}) {
   const targets = targetList(targetResponse);
-  const byNumber = new Map(), meterHome = new Map();
+  const byNumber = new Map(), meterHome = new Map(), meterEntries = new Map();
   for (const t of targets) {
     if (t.mitglieds_nr) byNumber.set(up(t.mitglieds_nr), t);
     for (const mp of t.meter_points || []) {
       const id = up(mp.meter_id || mp.zaehlpunkt);
+      meterEntries.set(id, (meterEntries.get(id) || 0) + 1);
       // Ein Zaehlpunkt kann historisch mehrfach vorkommen (Mieterwechsel): der nicht abgemeldete gilt.
       const prev = meterHome.get(id);
       if (!prev || (prev.mp.abgemeldet_am && !mp.abgemeldet_am)) meterHome.set(id, { t, mp });
@@ -188,7 +190,7 @@ export function planMasterdata(people, targetResponse, { defaultNameStyle = 'fir
 
   const plan = {
     nameStyle: names, memberStatusMap: memberStatus.mapping, meterStatusMap: meterStatus.mapping,
-    createMembers: [], createMeters: [], pendingMeters: [], fillEmpty: [], setFactors: [], deregister: [], nameWarnings: [], diffs: [], conflicts: [], historicAssignments: historic, blockers: [],
+    createMembers: [], createMeters: [], pendingMeters: [], fillEmpty: [], setFactors: [], deregister: [], fixRegistration: [], nameWarnings: [], diffs: [], conflicts: [], historicAssignments: historic, blockers: [],
   };
   if (!names.style && people.some(p => !byNumber.has(up(p.participantNumber))))
     plan.blockers.push(`Namensformat nicht eindeutig erkennbar (${Math.round(names.confidence * 100)} % von ${names.compared}); keine Mitglieder angelegt`);
@@ -235,6 +237,7 @@ export function planMasterdata(people, targetResponse, { defaultNameStyle = 'fir
       // INIT ohne Aktivierungsdatum: Anmeldung laeuft noch -> spaeter. Mit Aktivierungsdatum liefert
       // der Zaehlpunkt bereits Daten und wird angelegt.
       if (!home && up(m.status) === 'INIT' && !toDate(m.activeSince)) { plan.pendingMeters.push({ memberNo: number, meter: id, reason: 'Anmeldung in EEGFaktura noch nicht abgeschlossen (INIT, ohne Aktivierungsdatum)' }); continue; }
+      if (!home && !['CONSUMPTION', 'GENERATION'].includes(up(m.direction))) { plan.conflicts.push({ memberNo: number, meter: id, reason: `Energierichtung fehlt in EEGFaktura (${m.direction ?? 'leer'}); bitte dort ergaenzen` }); continue; }
       if (!home) { plan.createMeters.push({ memberNo: number, targetMemberId: target?.id ?? null, payload: meterPayload(m, meterStatus.mapping), partFact: m.partFact ?? null }); continue; }
       // eegabrechnung liefert in der Mitgliederliste: meter_id, direction, participation_factor, registriert_seit, abgemeldet_am.
       const d = {};
@@ -252,6 +255,13 @@ export function planMasterdata(people, targetResponse, { defaultNameStyle = 'fir
         if (off) plan.deregister.push({ memberNo: number, meter: id, meterPointId: home.mp.id, date: off });
         else d.abgemeldet = { eegfaktura: 'INACTIVE ohne Datum', eegabrechnung: null };
       }
+      // Registrierung in eegabrechnung spaeter als in EEGFaktura -> fruehere Werte wuerden abgewiesen.
+      const srcReg = [toDate(m.activeSince), toDate(m.registeredSince)].filter(Boolean).sort()[0];
+      const tReg = targetDay(home.mp.registriert_seit);
+      if (srcReg && tReg && srcReg < tReg && !home.mp.abgemeldet_am) {
+        if (meterEntries.get(id) === 1) plan.fixRegistration.push({ memberNo: number, meter: id, meterPointId: home.mp.id, from: tReg, to: srcReg });
+        else d.registriert_seit = { eegfaktura: srcReg, eegabrechnung: tReg, hint: 'mehrere Eintraege (Mieterwechsel) - manuell pruefen' };
+      }
       if (up(m.status) === 'ACTIVE' && home.mp.abgemeldet_am) d.abgemeldet = { eegfaktura: null, eegabrechnung: targetDay(home.mp.abgemeldet_am) };
       if (Object.keys(d).length) plan.diffs.push({ memberNo: number, meter: id, ...d });
     }
@@ -259,7 +269,7 @@ export function planMasterdata(people, targetResponse, { defaultNameStyle = 'fir
   plan.summary = {
     sourceMembers: people.length, targetMembers: targets.length,
     createMembers: plan.createMembers.length, createMeters: plan.createMeters.length, pendingMeters: plan.pendingMeters.length,
-    fillEmpty: plan.fillEmpty.length, setFactors: plan.setFactors.length, deregister: plan.deregister.length, nameWarnings: plan.nameWarnings.length,
+    fillEmpty: plan.fillEmpty.length, setFactors: plan.setFactors.length, deregister: plan.deregister.length, fixRegistration: plan.fixRegistration.length, nameWarnings: plan.nameWarnings.length,
     diffs: plan.diffs.length, conflicts: plan.conflicts.length, historicAssignments: historic.length, blockers: plan.blockers.length,
   };
   return plan;
@@ -325,17 +335,34 @@ export function planFactorChange(participations, meterPointId, factor, today) {
 // Zaehlpunkt abmelden: PUT /meter-points/{id} ueberschreibt Anteil, Notizen und Erzeugungsart mit den
 // gesendeten Werten -> aktuellen Datensatz zurueckschicken, nur abgemeldet_am ergaenzen.
 const MP_KEYS = ['id', 'zaehlpunkt', 'energierichtung', 'verteilungsmodell', 'zugeteilte_menge_pct', 'status', 'notes'];
-export function buildMeterDeregistration(current, date) {
+export function buildMeterUpdate(current, { registriert_seit, abgemeldet_am } = {}) {
   const missing = MP_KEYS.filter(k => !(k in (current || {})));
   if (missing.length) throw Error(`Zaehlpunkt unvollstaendig gelesen (${missing.join(', ')}); kein Update`);
-  if (current.abgemeldet_am) throw Error('Zaehlpunkt ist bereits abgemeldet');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw Error(`Ungueltiges Abmeldedatum ${date}`);
+  for (const d of [registriert_seit, abgemeldet_am]) if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) throw Error(`Ungueltiges Datum ${d}`);
   return {
     zaehlpunkt: current.zaehlpunkt, energierichtung: current.energierichtung, verteilungsmodell: current.verteilungsmodell,
     zugeteilte_menge_pct: current.zugeteilte_menge_pct, status: current.status,
     generation_type: current.generation_type || '', notes: current.notes ?? '',
-    abgemeldet_am: date,
+    registriert_seit: registriert_seit || '', // '' = unveraendert
+    abgemeldet_am: abgemeldet_am || '',       // '' = unveraendert
   };
+}
+
+export function buildMeterDeregistration(current, date) {
+  if (current?.abgemeldet_am) throw Error('Zaehlpunkt ist bereits abgemeldet');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw Error(`Ungueltiges Abmeldedatum ${date}`);
+  const body = buildMeterUpdate(current, { abgemeldet_am: date });
+  delete body.registriert_seit;
+  return body;
+}
+
+export function buildMeterRegistrationFix(current, date) {
+  if (current?.abgemeldet_am) throw Error('Zaehlpunkt ist abgemeldet; Registrierung nicht automatisch geaendert');
+  const cur = targetDay(current?.registriert_seit);
+  if (cur && date >= cur) throw Error(`registriert_seit ${cur} ist nicht spaeter als ${date}; keine Aenderung`);
+  const body = buildMeterUpdate(current, { registriert_seit: date });
+  delete body.abgemeldet_am;
+  return body;
 }
 
 // Ziel-EEG in eegabrechnung finden: ueber die Gemeinschafts-ID (= ecId in EEGFaktura) oder die

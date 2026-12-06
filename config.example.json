@@ -38,7 +38,8 @@
     "fillEmpty": false,
     "factors": false,
     "deregister": false,
-    "nameStyle": "first_last"
+    "nameStyle": "first_last",
+    "fixRegistration": false
   },
   "write": {
     "verifiedQualityMapping": false,

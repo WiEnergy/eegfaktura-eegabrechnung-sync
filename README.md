@@ -1,6 +1,6 @@
 **WICHTIG: NICHT PRODUKTIONSFREIGEGEBEN. Siehe PRODUCTION-READINESS.md.**
 
-# EEGFaktura -> eegabrechnung Sync v2.10.1
+# EEGFaktura -> eegabrechnung Sync v2.11.0
 
 Liest Stammdaten und Viertelstundenwerte aus EEGFaktura, erzeugt daraus EDA-kompatible
 Energiedaten-XLSX fuer eegabrechnung, ruft die Import-Vorschau auf und gleicht Mitglieder
@@ -72,6 +72,11 @@ Bei jedem Lauf wird ein Plan erstellt (`output/<TENANT>-masterdata-plan.json`):
   in eegabrechnung wird mit dem Vortag beendet, der neue gilt ab heute (Verlauf bleibt erhalten).
 - **Abmeldungen** (`masterdata.deregister: true`): in EEGFaktura inaktive Zaehlpunkte bekommen das
   Abmeldedatum (`inactiveSince`). Nur ohne eigene EDA-Anbindung in eegabrechnung verwenden.
+- **Registrierungsdatum vorziehen** (`masterdata.fixRegistration: true`): ist ein Zaehlpunkt in eegabrechnung
+  spaeter registriert als in EEGFaktura (fruehestes von `activeSince`/`registeredSince`), wird
+  `registriert_seit` vorgezogen; eegabrechnung nimmt Werte erst ab diesem Datum an. Nur bei Zaehlpunkten
+  mit einem einzigen Eintrag (kein Mieterwechsel). Werte vor der Registrierung werden sonst herausgenommen
+  und gemeldet (`readingsBeforeRegistration`).
 - Mitglieder ohne aktiven Zaehlpunkt gelten als `INACTIVE`, auch wenn EEGFaktura `ACTIVE` meldet.
 - **Nur melden** (`diffs`): Abweichungen bei bestehenden Mitgliedern/Zaehlpunkten (Name, Status,
   Beitrittsdatum, Teilnahmefaktor, Abmeldung). Nichts wird geaendert oder geloescht.
@@ -107,7 +112,7 @@ docker compose run --rm -e SYNC_WRITE_CONFIRM=YES -e SYNC_CONFLICT_MODE=overwrit
   -e SYNC_START_DATE=2026-09-27 -e SYNC_END_DATE=2026-11-02 eegfaktura-sync
 ```
 
-Der Scheduler ueberschreibt nie.
+Der Scheduler ueberschreibt nie. Mit `-e SYNC_ONLY=RC106901,RC107213` laeuft ein manueller Lauf nur fuer diese Gemeinschaften.
 
 ## Dauerbetrieb (solange EEGFaktura fuehrend ist)
 Der Dienst `eegfaktura-scheduler` laeuft dauerhaft und startet den Sync taeglich zur eingestellten

@@ -30,11 +30,12 @@ export function meterMap(people) {
       const id = String(m.meteringPoint).trim().toUpperCase();
       const direction = String(m.direction || '').toUpperCase();
       const existing = result.get(id);
-      if (existing && existing.direction !== direction) throw Error(`Conflicting direction ${id}`);
+      // Fehlende Richtung bei einem Eintrag uebernimmt die des anderen; echte Widersprueche brechen ab.
+      if (existing && existing.direction && direction && existing.direction !== direction) throw Error(`Conflicting direction ${id}`);
       // Mehrfachteilnahme: Zaehlpunkt erscheint bei mehreren Teilnehmern -> alle Mitgliedsnummern behalten.
       const memberNos = existing ? existing.memberNos : [];
       if (p.participantNumber && !memberNos.includes(String(p.participantNumber))) memberNos.push(String(p.participantNumber));
-      result.set(id, { direction, memberNos, factor: m.partFact, status: m.status || p.status });
+      result.set(id, { direction: direction || existing?.direction || '', memberNos, factor: m.partFact, status: m.status || p.status });
     }
   }
   return result;

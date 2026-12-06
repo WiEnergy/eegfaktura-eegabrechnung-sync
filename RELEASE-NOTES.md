@@ -1,5 +1,13 @@
 # Release Notes
 
+## 2.11.0 (Dezember 2026)
+- Neue Zaehlpunkte: `registriert_seit` = fruehestes von `activeSince`/`registeredSince` (bisher
+  `registeredSince` bevorzugt -> fruehe Werte wurden abgewiesen und haben Dateien gesperrt).
+- Neu: `masterdata.fixRegistration` zieht zu spaete Registrierungsdaten in eegabrechnung vor.
+- Werte vor dem Registrierungsdatum werden herausgenommen und gemeldet statt die Datei zu sperren.
+- Zaehlpunkte ohne Energierichtung in EEGFaktura werden als Konflikt gemeldet statt mit Fehler angelegt.
+- Neu: `SYNC_ONLY` fuer manuelle Laeufe einzelner Gemeinschaften.
+
 ## 2.10.1 (Dezember 2026)
 - Zeitzonen-Probe nutzt einen am Probetag (gestern) in eegabrechnung aktiven Zaehlpunkt. Bisher fiel die
   Probe mit festem Datum 1.1.2026 bei spaeter registrierten Zaehlpunkten weg ("period_start fehlt").

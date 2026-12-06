@@ -234,3 +234,32 @@ test('new community without members in eegabrechnung uses default name style', (
   assert.equal(planMasterdata(people, [], { defaultNameStyle: 'last_first' }).createMembers[0].payload.name1, 'Moser');
   assert.equal(plan.blockers.length, 0);
 });
+
+test('registration later in eegabrechnung than in EEGFaktura -> fix planned (single entry only)', async () => {
+  const { buildMeterRegistrationFix } = await import('../masterdata.mjs');
+  const { people, targets } = base();
+  people[0].meters[0] = meter(1, 'ACTIVE', { activeSince: '2026-04-08', registeredSince: '2026-09-30' });
+  targets[0].meter_points[0].registriert_seit = '2026-09-30T00:00:00Z';
+  let plan = planMasterdata(people, targets);
+  assert.deepEqual(plan.fixRegistration, [{ memberNo: 'M1', meter: ZP(1), meterPointId: 'mp1', from: '2026-09-30', to: '2026-04-08' }]);
+  // Mieterwechsel: zwei Eintraege -> nur melden
+  targets[1].meter_points.push(tmp(1, { id: 'mp1old', abgemeldet_am: '2026-01-01' }));
+  plan = planMasterdata(people, targets);
+  assert.equal(plan.fixRegistration.length, 0);
+  assert.ok(plan.diffs.some(d => d.registriert_seit));
+  const cur = { id: 'mp1', zaehlpunkt: ZP(1), energierichtung: 'CONSUMPTION', verteilungsmodell: 'DYNAMIC', zugeteilte_menge_pct: 0, status: 'ACTIVATED', notes: '', registriert_seit: '2026-09-30T00:00:00Z', abgemeldet_am: null };
+  const body = buildMeterRegistrationFix(cur, '2026-04-08');
+  assert.equal(body.registriert_seit, '2026-04-08');
+  assert.ok(!('abgemeldet_am' in body));
+  assert.throws(() => buildMeterRegistrationFix(cur, '2026-10-01'), /nicht spaeter/);
+});
+
+test('new meter: earliest of activeSince/registeredSince; missing direction is a conflict', () => {
+  const { people, targets } = base();
+  people[0].meters.push(meter(30, 'ACTIVE', { activeSince: '2026-04-08', registeredSince: '2026-09-30' }));
+  people[1].meters.push(meter(31, 'ACTIVE', { direction: '' }));
+  const plan = planMasterdata(people, targets);
+  assert.equal(plan.createMeters.find(c => c.payload.zaehlpunkt === ZP(30)).payload.registriert_seit, '2026-04-08');
+  assert.ok(!plan.createMeters.some(c => c.payload.zaehlpunkt === ZP(31)));
+  assert.ok(plan.conflicts.some(c => c.meter === ZP(31) && /Energierichtung/.test(c.reason)));
+});

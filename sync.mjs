@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
 import { requireWriteGate, atomicJson } from './safety.mjs';
-import { planMasterdata, earliestDate, buildMemberUpdate, planFactorChange, buildMeterDeregistration, resolveTargetEeg } from './masterdata.mjs';
-import { viennaDate } from './lib.mjs';
+import { planMasterdata, earliestDate, buildMemberUpdate, planFactorChange, buildMeterDeregistration, buildMeterRegistrationFix, resolveTargetEeg } from './masterdata.mjs';
+import { viennaDate, viennaMidnight } from './lib.mjs';
 import { api, eegfakturaAuth } from './http.mjs';
 import { peopleOf, meterMap, normRaw, mapReading, matrix, reconcile, dayWindows, toMillis, dataFingerprint, splitByTimestamps, probeRows, timestampFormatFromPreview, chooseProbeMeter, shiftDay } from './lib.mjs';
 
@@ -169,6 +169,20 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
         entry.masterdata.deregistered = done;
         if (done.failed.length) report.warnings.push(`${c.tenant}: ${done.failed.length} Zaehlpunkte konnten nicht abgemeldet werden`);
       }
+      // Registrierungsdatum auf den frueheren Wert aus EEGFaktura vorziehen.
+      if (mode === 'import' && cfg.masterdata?.fixRegistration === true && plan.fixRegistration.length) {
+        writeAllowed();
+        const done = { meters: 0, failed: [] };
+        for (const fr of plan.fixRegistration) {
+          try {
+            const current = await api(`${eegPath}/meter-points/${encodeURIComponent(fr.meterPointId)}`, { headers: bearer });
+            await api(`${eegPath}/meter-points/${encodeURIComponent(fr.meterPointId)}`, { method: 'PUT', headers: json, body: JSON.stringify(buildMeterRegistrationFix(current, fr.to)), retry: false });
+            done.meters++;
+          } catch (e) { done.failed.push({ meter: fr.meter, error: e.message }); }
+        }
+        entry.masterdata.registrationFixed = done;
+        if (done.failed.length) report.warnings.push(`${c.tenant}: ${done.failed.length} Registrierungsdaten konnten nicht korrigiert werden`);
+      }
       // Teilnahmefaktoren aus EEGFaktura uebernehmen (Verlauf bleibt erhalten).
       if (mode === 'import' && cfg.masterdata?.factors === true && plan.setFactors.length) {
         writeAllowed();
@@ -196,6 +210,7 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
   // werden herausgenommen und gemeldet, statt die ganze Datei zu blockieren.
   let knownMeters = null;
   const targetMeters = new Map();
+  const earliestReg = new Map(), beforeReg = {};
   try {
     const tm = await api(`${eegPath}/members`, { headers: bearer });
     const list = Array.isArray(tm) ? tm : Array.isArray(tm?.members) ? tm.members : Array.isArray(tm?.data) ? tm.data : [];
@@ -205,6 +220,12 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
       if (!prev || (prev.abgemeldet_am && !mp.abgemeldet_am)) targetMeters.set(id, mp);
     }
     knownMeters = new Set(targetMeters.keys());
+    for (const m of list) for (const mp of m.meter_points || []) {
+      const id = String(mp.meter_id || mp.zaehlpunkt || '').trim().toUpperCase();
+      const reg = mp.registriert_seit ? String(mp.registriert_seit).slice(0, 10) : null;
+      // fruehestes Registrierungsdatum ueber alle Eintraege (Mieterwechsel) -> davor nimmt eegabrechnung nichts an
+      if (reg && (!earliestReg.has(id) || reg < earliestReg.get(id))) earliestReg.set(id, reg);
+    }
   } catch (e) { report.warnings.push(`${c.tenant}: Zaehlpunkte in eegabrechnung nicht lesbar (${e.message}); keine Vorfilterung`); }
   const unknownTotal = {};
 
@@ -298,6 +319,13 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
             // Grenzintervall doppelt (in zwei Paketen) liefern.
             const ts = toMillis(d.ts);
             if (ts < win.from || ts >= win.to) { outside++; continue; }
+            const reg = earliestReg.get(meter.meter);
+            if (reg && ts < viennaMidnight(reg)) {
+              const b = beforeReg[meter.meter] ||= { registriert_seit: reg, firstReading: new Date(ts).toISOString().slice(0, 10), count: 0 };
+              if (new Date(ts).toISOString().slice(0, 10) < b.firstReading) b.firstReading = new Date(ts).toISOString().slice(0, 10);
+              b.count++;
+              continue;
+            }
             const row = mapReading(meter.meter, d, meta.get(meter.meter), cfg.mapping);
             if (row) rows.push(row);
             else {
@@ -330,6 +358,10 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
   if (Object.keys(unknownTotal).length)
     report.warnings.push(`${c.tenant}: Messwerte von ${Object.keys(unknownTotal).length} Zaehlpunkten nicht uebertragen, da in eegabrechnung unbekannt: ${Object.entries(unknownTotal).map(([m, n]) => `${m} (${n})`).join(', ')}`);
   entry.unknownMeters = unknownTotal;
+  if (Object.keys(beforeReg).length) {
+    entry.readingsBeforeRegistration = beforeReg;
+    report.warnings.push(`${c.tenant}: Messwerte vor dem Registrierungsdatum in eegabrechnung nicht uebertragen: ${Object.entries(beforeReg).map(([m, b]) => `${m} (Daten ab ${b.firstReading}, registriert_seit ${b.registriert_seit}, ${b.count} Werte)`).join(', ')}`);
+  }
   console.log(`${c.tenant}: ${people.length} participants, ${meters.length} meters, ${entry.batches.reduce((a, b) => a + b.rows, 0)} readings`);
 }
 
@@ -344,7 +376,9 @@ try {
   const list = await api(`${dest}/api/v1/eegs`, { headers: bearer });
   const eegs = Array.isArray(list) ? list : Array.isArray(list?.eegs) ? list.eegs : Array.isArray(list?.data) ? list.data : [];
   // Jede Gemeinschaft fuer sich: ein Fehler bei einer haelt die anderen nicht auf.
-  for (const c of cfg.communities) {
+  // SYNC_ONLY=RC106901,RC107213 -> nur diese Gemeinschaften (z. B. fuer gezieltes Nachladen)
+  const only = (env.SYNC_ONLY || '').split(',').map(x => x.trim().toUpperCase()).filter(Boolean);
+  for (const c of cfg.communities.filter(x => !only.length || only.includes(String(x.tenant).toUpperCase()))) {
     try { await syncCommunity(c, bearer, eegs); } catch (e) {
       const existing = report.communities.find(x => x.tenant === c.tenant);
       if (existing) existing.error = e.message; else report.communities.push({ tenant: c.tenant, error: e.message, batches: [] });
