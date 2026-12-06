@@ -158,7 +158,7 @@ export function meterPayload(m, statusMap) {
   return payload;
 }
 
-export function planMasterdata(people, targetResponse) {
+export function planMasterdata(people, targetResponse, { defaultNameStyle = 'first_last' } = {}) {
   const targets = targetList(targetResponse);
   const byNumber = new Map(), meterHome = new Map();
   for (const t of targets) {
@@ -175,6 +175,12 @@ export function planMasterdata(people, targetResponse) {
   // Formate aus vorhandenen Datensaetzen lernen.
   const memberPairs = people.map(p => [p, byNumber.get(up(p.participantNumber))]).filter(([, t]) => t);
   const names = detectNameStyle(memberPairs);
+  // Neue Gemeinschaft ohne Mitglieder in eegabrechnung: nichts zum Vergleichen -> Vorgabe verwenden.
+  if (!names.style && names.compared === 0 && defaultNameStyle) {
+    if (!NAME_STYLES[defaultNameStyle]) throw Error(`masterdata.nameStyle "${defaultNameStyle}" unbekannt`);
+    names.style = defaultNameStyle;
+    names.source = 'default';
+  }
   // Beide Systeme nutzen ACTIVE/INACTIVE: feste Zuordnung (Lernen aus Paaren wuerde Abweichungen verdecken).
   const memberStatus = { mapping: { ...MEMBER_STATUS } };
   // Die Mitgliederliste von eegabrechnung enthaelt keinen Zaehlpunkt-Status -> feste Zuordnung.

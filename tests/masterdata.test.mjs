@@ -223,3 +223,14 @@ test('target EEG resolved via Gemeinschafts-ID or RC number', async () => {
   assert.throws(() => resolveTargetEeg({ tenant: 'RC999999' }, eegs), /Keine EEG.*WiEnergy/);
   assert.equal(resolveTargetEeg({ tenant: 'RC104940', targetEegId: 'e1' }, eegs).how, 'config');
 });
+
+test('new community without members in eegabrechnung uses default name style', () => {
+  const people = [src('N1', 'Eva', 'Moser', 'ACTIVE', [meter(21)])];
+  const plan = planMasterdata(people, []);
+  assert.equal(plan.nameStyle.style, 'first_last');
+  assert.equal(plan.nameStyle.source, 'default');
+  assert.deepEqual([plan.createMembers[0].payload.name1, plan.createMembers[0].payload.name2], ['Eva', 'Moser']);
+  assert.equal(plan.createMeters.length, 1);
+  assert.equal(planMasterdata(people, [], { defaultNameStyle: 'last_first' }).createMembers[0].payload.name1, 'Moser');
+  assert.equal(plan.blockers.length, 0);
+});

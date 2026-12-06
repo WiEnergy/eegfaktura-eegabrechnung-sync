@@ -107,13 +107,19 @@ test('timestamp format plain (UTC without zone) or z (explicit UTC)', () => {
   assert.throws(() => matrix([r], { tsFormat: 'vienna' }));
 });
 
-test('timestamp format detected from probe preview', async () => {
-  const { probeRows, timestampFormatFromPreview, PROBE_TS } = await import('../lib.mjs');
-  const m = matrix(probeRows(id, 'CONSUMPTION'));
-  assert.equal(m[3][0], '2026-01-01 00:30:00');
-  assert.equal(PROBE_TS, '2026-01-01T00:30:00.000Z');
-  assert.equal(matrix(probeRows(id, 'GENERATION'))[1].length, 5); // Zeit, Gesamt, MM, Restueberschuss, MM
-  assert.equal(timestampFormatFromPreview({ period_start: '2026-01-01' }), 'plain');
-  assert.equal(timestampFormatFromPreview({ period_start: '2025-12-31' }), 'z');
-  assert.throws(() => timestampFormatFromPreview({}), /nicht eindeutig/);
+test('timestamp format detected from probe preview on an active meter', async () => {
+  const { probeRows, timestampFormatFromPreview, chooseProbeMeter } = await import('../lib.mjs');
+  const m = matrix(probeRows(id, 'CONSUMPTION', '2026-12-05'));
+  assert.equal(m[3][0], '2026-12-05 00:30:00');
+  assert.equal(matrix(probeRows(id, 'GENERATION', '2026-12-05'))[1].length, 5); // Zeit, Gesamt, MM, Restueberschuss, MM
+  assert.equal(timestampFormatFromPreview({ period_start: '2026-12-05' }, '2026-12-05'), 'plain');
+  assert.equal(timestampFormatFromPreview({ period_start: '2026-12-04' }, '2026-12-05'), 'z');
+  assert.throws(() => timestampFormatFromPreview({}, '2026-12-05'), /nicht eindeutig/);
+  const targets = new Map([
+    ['A', { registriert_seit: '2026-12-04T00:00:00Z' }],          // zu frisch
+    ['B', { registriert_seit: '2025-01-01', abgemeldet_am: '2026-01-01' }], // abgemeldet
+    ['C', { registriert_seit: '2026-04-13T00:00:00Z' }],
+  ]);
+  assert.equal(chooseProbeMeter(['A', 'B', 'C', 'D'], targets, '2026-12-05'), 'C');
+  assert.equal(chooseProbeMeter(['A', 'B'], targets, '2026-12-05'), null);
 });

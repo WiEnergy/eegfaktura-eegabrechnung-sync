@@ -1,5 +1,11 @@
 # Release Notes
 
+## 2.10.1 (Dezember 2026)
+- Zeitzonen-Probe nutzt einen am Probetag (gestern) in eegabrechnung aktiven Zaehlpunkt. Bisher fiel die
+  Probe mit festem Datum 1.1.2026 bei spaeter registrierten Zaehlpunkten weg ("period_start fehlt").
+- Neue Gemeinschaften ohne Mitglieder in eegabrechnung: Namensformat aus `masterdata.nameStyle`
+  (Standard `first_last` = Name1 Vorname, Name2 Nachname), statt nichts anzulegen.
+
 ## 2.10.0 (Dezember 2026)
 - Neu: `xlsxTimestamps` (Standard `auto`). Je Lauf erkennt eine Probe-Vorschau (schreibt nichts), wie
   eegabrechnung Zeiten ohne Zone liest: alt als UTC -> Sync schreibt wie bisher; mit dem Zeitzonen-Fix als

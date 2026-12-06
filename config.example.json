@@ -37,7 +37,8 @@
     "create": false,
     "fillEmpty": false,
     "factors": false,
-    "deregister": false
+    "deregister": false,
+    "nameStyle": "first_last"
   },
   "write": {
     "verifiedQualityMapping": false,

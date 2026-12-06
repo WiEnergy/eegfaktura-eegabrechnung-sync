@@ -6,7 +6,7 @@ import { requireWriteGate, atomicJson } from './safety.mjs';
 import { planMasterdata, earliestDate, buildMemberUpdate, planFactorChange, buildMeterDeregistration, resolveTargetEeg } from './masterdata.mjs';
 import { viennaDate } from './lib.mjs';
 import { api, eegfakturaAuth } from './http.mjs';
-import { peopleOf, meterMap, normRaw, mapReading, matrix, reconcile, dayWindows, toMillis, dataFingerprint, splitByTimestamps, probeRows, timestampFormatFromPreview } from './lib.mjs';
+import { peopleOf, meterMap, normRaw, mapReading, matrix, reconcile, dayWindows, toMillis, dataFingerprint, splitByTimestamps, probeRows, timestampFormatFromPreview, chooseProbeMeter, shiftDay } from './lib.mjs';
 
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const BATCH_METERS = 50;
@@ -101,7 +101,7 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
   if (cfg.masterdata?.enabled !== false) {
     try {
       const members = await api(`${eegPath}/members`, { headers: bearer });
-      const plan = planMasterdata(people, members);
+      const plan = planMasterdata(people, members, { defaultNameStyle: cfg.masterdata?.nameStyle || 'first_last' });
       fs.writeFileSync(path.join(out, `${safe}-masterdata-plan.json`), JSON.stringify(plan, null, 2), { mode: 0o600 });
       entry.masterdata = { ...plan.summary };
       for (const b of plan.blockers) report.warnings.push(`${c.tenant}: ${b}`);
@@ -195,10 +195,16 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
   // Zaehlpunkte, die eegabrechnung kennt (nach dem Anlegen neu gelesen). Messwerte anderer Zaehlpunkte
   // werden herausgenommen und gemeldet, statt die ganze Datei zu blockieren.
   let knownMeters = null;
+  const targetMeters = new Map();
   try {
     const tm = await api(`${eegPath}/members`, { headers: bearer });
     const list = Array.isArray(tm) ? tm : Array.isArray(tm?.members) ? tm.members : Array.isArray(tm?.data) ? tm.data : [];
-    knownMeters = new Set(list.flatMap(m => (m.meter_points || []).map(mp => String(mp.meter_id || mp.zaehlpunkt || '').trim().toUpperCase())));
+    for (const m of list) for (const mp of m.meter_points || []) {
+      const id = String(mp.meter_id || mp.zaehlpunkt || '').trim().toUpperCase();
+      const prev = targetMeters.get(id);
+      if (!prev || (prev.abgemeldet_am && !mp.abgemeldet_am)) targetMeters.set(id, mp);
+    }
+    knownMeters = new Set(targetMeters.keys());
   } catch (e) { report.warnings.push(`${c.tenant}: Zaehlpunkte in eegabrechnung nicht lesbar (${e.message}); keine Vorfilterung`); }
   const unknownTotal = {};
 
@@ -206,11 +212,12 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
   let tsFormat = null, tsFormatError = null;
   const wanted = cfg.xlsxTimestamps || 'auto';
   try {
-    const probeMeter = knownMeters && [...meta.keys()].find(id => knownMeters.has(id));
-    if (!probeMeter) throw Error('kein bekannter Zaehlpunkt fuer die Probe');
+    const probeDay = shiftDay(viennaDate(Date.now()), -1);
+    const probeMeter = chooseProbeMeter([...meta.keys()], targetMeters, probeDay);
+    if (!probeMeter) throw Error('kein in eegabrechnung aktiver Zaehlpunkt fuer die Zeitzonen-Probe');
     const probeFile = path.join(out, `${safe}-zeitzonen-probe.xlsx`);
-    await saveXlsx(matrix(probeRows(probeMeter, meta.get(probeMeter).direction), { tsFormat: 'plain' }), probeFile);
-    const detected = timestampFormatFromPreview(await api(`${eegPath}/import/energiedaten/preview`, { method: 'POST', headers: bearer, body: xlsxForm(probeFile) }));
+    await saveXlsx(matrix(probeRows(probeMeter, meta.get(probeMeter).direction, probeDay), { tsFormat: 'plain' }), probeFile);
+    const detected = timestampFormatFromPreview(await api(`${eegPath}/import/energiedaten/preview`, { method: 'POST', headers: bearer, body: xlsxForm(probeFile) }), probeDay);
     fs.unlinkSync(probeFile);
     if (wanted !== 'auto' && wanted !== detected) throw Error(`xlsxTimestamps "${wanted}" passt nicht zu eegabrechnung (erkannt: "${detected}")`);
     tsFormat = detected;

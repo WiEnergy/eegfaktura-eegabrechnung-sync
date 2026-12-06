@@ -1,6 +1,6 @@
 **WICHTIG: NICHT PRODUKTIONSFREIGEGEBEN. Siehe PRODUCTION-READINESS.md.**
 
-# EEGFaktura -> eegabrechnung Sync v2.10.0
+# EEGFaktura -> eegabrechnung Sync v2.10.1
 
 Liest Stammdaten und Viertelstundenwerte aus EEGFaktura, erzeugt daraus EDA-kompatible
 Energiedaten-XLSX fuer eegabrechnung, ruft die Import-Vorschau auf und gleicht Mitglieder
@@ -76,7 +76,8 @@ Bei jedem Lauf wird ein Plan erstellt (`output/<TENANT>-masterdata-plan.json`):
 - **Nur melden** (`diffs`): Abweichungen bei bestehenden Mitgliedern/Zaehlpunkten (Name, Status,
   Beitrittsdatum, Teilnahmefaktor, Abmeldung). Nichts wird geaendert oder geloescht.
 - **Konflikte**: Zaehlpunkt in eegabrechnung bei einem anderen Mitglied (z. B. Mieterwechsel) -> manuell.
-- Namensformat (Name1/Name2) wird aus den bereits zugeordneten Mitgliedern abgelesen.
+- Namensformat (Name1/Name2) wird aus den bereits zugeordneten Mitgliedern abgelesen; fuer neue
+  Gemeinschaften ohne Mitglieder gilt `masterdata.nameStyle` (Standard `first_last`).
 - EEGFaktura liefert ueber die API **keine E-Mail, Adresse, IBAN und kein Austrittsdatum**; diese
   Felder bleiben in eegabrechnung, wie sie sind, und muessen dort gepflegt werden.
 - Angelegt wird nur mit `mode: import`, `masterdata.create: true`, `write.verifiedMasterdataPlan: true`

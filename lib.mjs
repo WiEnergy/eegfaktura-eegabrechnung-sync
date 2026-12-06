@@ -320,19 +320,36 @@ export function planRun(date, schedule = {}) {
 }
 
 // ---- Leseverhalten von eegabrechnung fuer Zeitstempel ohne Zone erkennen ----
-// Probezeile 2026-01-01 00:30 ohne Zone: liest eegabrechnung sie als UTC, meldet die Vorschau
-// period_start 2026-01-01 (-> wir schreiben 'plain'); liest es Wiener Ortszeit (23:30 UTC am Vortag),
-// meldet sie 2025-12-31 (-> wir schreiben 'z' mit expliziter Zone).
-export const PROBE_TS = '2026-01-01T00:30:00.000Z';
-
-export function probeRows(meter, direction) {
-  const row = { meter, direction, ts: PROBE_TS, total: 0, quality: 'L1' };
+// Probezeile "<Tag> 00:30" ohne Zone fuer einen an diesem Tag aktiven Zaehlpunkt (die Vorschau ordnet
+// Werte dem zum Zeitpunkt registrierten Zaehlpunkt zu). Liest eegabrechnung sie als UTC, meldet die
+// Vorschau period_start = Tag (-> 'plain'); liest es Wiener Ortszeit (23:30 UTC am Vortag), meldet sie
+// den Vortag (-> 'z' mit expliziter Zone).
+export function probeRows(meter, direction, day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw Error(`Ungueltiger Probetag ${day}`);
+  const row = { meter, direction, ts: `${day}T00:30:00.000Z`, total: 0.001, quality: 'L1' };
   if (direction === 'GENERATION') row.residual = 0; else { row.community = 0; row.self = 0; }
   return [row];
 }
 
-export function timestampFormatFromPreview(preview) {
-  if (preview?.period_start === '2026-01-01') return 'plain';
-  if (preview?.period_start === '2025-12-31') return 'z';
-  throw Error(`Zeitzonen-Probe nicht eindeutig (period_start ${preview?.period_start ?? 'fehlt'}); Import gesperrt`);
+export function shiftDay(day, n) {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
+
+export function timestampFormatFromPreview(preview, day) {
+  if (preview?.period_start === day) return 'plain';
+  if (preview?.period_start === shiftDay(day, -1)) return 'z';
+  throw Error(`Zeitzonen-Probe nicht eindeutig (period_start ${preview?.period_start ?? 'fehlt'}, Probetag ${day}); Import gesperrt`);
+}
+
+// Zaehlpunkt fuer die Probe: in EEGFaktura bekannt, in eegabrechnung registriert und am Probetag aktiv.
+export function chooseProbeMeter(metaIds, targetMeters, day) {
+  const limit = shiftDay(day, -2);
+  const candidates = metaIds.filter(id => {
+    const t = targetMeters.get(id);
+    if (!t || t.abgemeldet_am) return false;
+    const reg = t.registriert_seit ? String(t.registriert_seit).slice(0, 10) : null;
+    return reg && reg <= limit;
+  });
+  return candidates[0] || null;
 }
