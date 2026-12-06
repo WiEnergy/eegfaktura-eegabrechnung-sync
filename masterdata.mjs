@@ -1,0 +1,210 @@
+// Stammdaten EEGFaktura -> eegabrechnung: Plan erstellen (ohne Netzwerk, testbar).
+// Grundsatz: nur anlegen, was in eegabrechnung fehlt. Nichts loeschen, nichts ueberschreiben.
+// Bewusst NICHT ueber die Service-API von eegabrechnung: deren Upsert setzt bei bestehenden Mitgliedern
+// E-Mail, Adresse, IBAN, Austrittsdatum und Tarifzuordnung auf die gesendeten Werte (fehlend = leer),
+// und genau diese Felder liefert EEGFaktura nicht.
+// Abweichungen bei bestehenden Datensaetzen werden gemeldet, nicht geaendert.
+//
+// EEGFaktura /api/master/masterdata liefert je Teilnehmer: participantNumber, firstname, lastname,
+// titleBefore, titleAfter, status, participantSince, meters[] (meteringPoint, direction, status,
+// activeSince, inactiveSince, registeredSince, partFact, equipmentName, transformer, consentId, ...).
+// E-Mail, Adresse, IBAN und Austrittsdatum sind dort nicht enthalten.
+
+import { viennaDate } from './lib.mjs';
+
+const up = v => (v == null ? '' : String(v).trim().toUpperCase());
+const clean = v => (v == null ? '' : String(v).trim().replace(/\s+/g, ' '));
+const same = (a, b) => clean(a).toLowerCase() === clean(b).toLowerCase();
+
+// Datum aus EEGFaktura (Millisekunden, ISO-Text oder TT.MM.JJJJ) -> 'YYYY-MM-DD' (Wiener Kalendertag).
+export function toDate(v) {
+  if (v === null || v === undefined || v === '') return null;
+  if (typeof v === 'number' || /^\d{9,}$/.test(String(v))) {
+    let n = Number(v);
+    if (n < 1e11) n *= 1000;
+    return viennaDate(n);
+  }
+  const s = String(v).trim();
+  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) return s;
+  m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  const t = Date.parse(s);
+  return Number.isFinite(t) ? viennaDate(t) : null;
+}
+
+export const NAME_STYLES = {
+  last_first: p => [clean(p.lastname), clean(p.firstname)],
+  first_last: p => [clean(p.firstname), clean(p.lastname)],
+  full_first_last: p => [clean(`${p.firstname || ''} ${p.lastname || ''}`), ''],
+  full_last_first: p => [clean(`${p.lastname || ''} ${p.firstname || ''}`), ''],
+};
+
+// Namensformat aus bereits vorhandenen, zugeordneten Mitgliedern ablesen.
+export function detectNameStyle(pairs) {
+  const comparable = pairs.filter(([p, t]) => (p.firstname || p.lastname) && (t.name1 || t.name2));
+  const score = {};
+  for (const [style, fn] of Object.entries(NAME_STYLES)) {
+    score[style] = comparable.filter(([p, t]) => { const [n1, n2] = fn(p); return same(n1, t.name1) && same(n2, t.name2 || ''); }).length;
+  }
+  const [style, hits] = Object.entries(score).sort((a, b) => b[1] - a[1])[0];
+  const confidence = comparable.length ? hits / comparable.length : 0;
+  return { style: confidence >= 0.8 ? style : null, confidence, compared: comparable.length, score };
+}
+
+// Statuswerte aus Paaren (Quelle -> Ziel) lernen; Mehrheit je Quellwert, sonst Vorgabe.
+export function learnMapping(pairs, defaults) {
+  const votes = {};
+  for (const [src, dst] of pairs) {
+    if (!src || !dst) continue;
+    (votes[src] ||= {})[dst] = (votes[src][dst] || 0) + 1;
+  }
+  const mapping = { ...defaults };
+  for (const [src, v] of Object.entries(votes)) mapping[src] = Object.entries(v).sort((a, b) => b[1] - a[1])[0][0];
+  return { mapping, votes };
+}
+
+const MEMBER_STATUS = { ACTIVE: 'ACTIVE', INACTIVE: 'INACTIVE', INIT: 'NEW' };
+const METER_STATUS = { ACTIVE: 'ACTIVATED', INACTIVE: 'INACTIVE', INIT: 'ACTIVATED' };
+
+function targetList(resp) {
+  return Array.isArray(resp) ? resp : Array.isArray(resp?.members) ? resp.members : Array.isArray(resp?.data) ? resp.data : [];
+}
+
+// Ein Zaehlpunkt kann in EEGFaktura bei mehreren Teilnehmern stehen (z. B. Wechsel des Eigentuemers).
+// In eegabrechnung gibt es ihn je Gemeinschaft nur einmal: aktiver Eintrag gewinnt, sonst der juengste.
+function meterOwners(people) {
+  const owners = new Map();
+  for (const p of people) for (const m of p.meters || []) {
+    const id = up(m.meteringPoint);
+    if (!id) continue;
+    const list = owners.get(id) || [];
+    list.push({ p, m });
+    owners.set(id, list);
+  }
+  const chosen = new Map(), historic = [];
+  for (const [id, list] of owners) {
+    const rank = x => [up(x.m.status) === 'ACTIVE' ? 1 : 0, toDate(x.m.activeSince) || ''];
+    list.sort((a, b) => { const ra = rank(a), rb = rank(b); return rb[0] - ra[0] || String(rb[1]).localeCompare(String(ra[1])); });
+    chosen.set(id, list[0]);
+    for (const x of list.slice(1)) historic.push({ meter: id, memberNo: clean(x.p.participantNumber), keptFor: clean(list[0].p.participantNumber) });
+  }
+  return { chosen, historic };
+}
+
+export function memberPayload(p, nameStyle, statusMap) {
+  const [name1, name2] = NAME_STYLES[nameStyle](p);
+  const titel = clean([p.titleBefore, p.titleAfter].filter(Boolean).join(' '));
+  const payload = {
+    mitglieds_nr: clean(p.participantNumber), name1, name2,
+    status: statusMap[up(p.status)] || 'ACTIVE', business_role: 'privat',
+  };
+  if (titel) payload.titel = titel;
+  const since = toDate(p.participantSince);
+  if (since) payload.beitritts_datum = since;
+  return payload;
+}
+
+export function meterPayload(m, statusMap) {
+  const payload = {
+    zaehlpunkt: up(m.meteringPoint),
+    energierichtung: up(m.direction),
+    status: statusMap[up(m.status)] || 'ACTIVATED',
+    notes: 'Uebernommen aus EEGFaktura',
+  };
+  const reg = toDate(m.registeredSince) || toDate(m.activeSince);
+  if (reg) payload.registriert_seit = reg;
+  const off = toDate(m.inactiveSince);
+  if (off && up(m.status) === 'INACTIVE') payload.abgemeldet_am = off;
+  if (clean(m.equipmentName)) payload.anlagenname = clean(m.equipmentName).slice(0, 60);
+  if (clean(m.transformer)) payload.umspannwerk = clean(m.transformer).slice(0, 100);
+  return payload;
+}
+
+export function planMasterdata(people, targetResponse) {
+  const targets = targetList(targetResponse);
+  const byNumber = new Map(), meterHome = new Map();
+  for (const t of targets) {
+    if (t.mitglieds_nr) byNumber.set(up(t.mitglieds_nr), t);
+    for (const mp of t.meter_points || []) {
+      const id = up(mp.meter_id || mp.zaehlpunkt);
+      // Ein Zaehlpunkt kann historisch mehrfach vorkommen (Mieterwechsel): der nicht abgemeldete gilt.
+      const prev = meterHome.get(id);
+      if (!prev || (prev.mp.abgemeldet_am && !mp.abgemeldet_am)) meterHome.set(id, { t, mp });
+    }
+  }
+  const { chosen, historic } = meterOwners(people);
+
+  // Formate aus vorhandenen Datensaetzen lernen.
+  const memberPairs = people.map(p => [p, byNumber.get(up(p.participantNumber))]).filter(([, t]) => t);
+  const names = detectNameStyle(memberPairs);
+  // Beide Systeme nutzen ACTIVE/INACTIVE: feste Zuordnung (Lernen aus Paaren wuerde Abweichungen verdecken).
+  const memberStatus = { mapping: { ...MEMBER_STATUS } };
+  // Die Mitgliederliste von eegabrechnung enthaelt keinen Zaehlpunkt-Status -> feste Zuordnung.
+  const meterStatus = { mapping: { ...METER_STATUS } };
+
+  const plan = {
+    nameStyle: names, memberStatusMap: memberStatus.mapping, meterStatusMap: meterStatus.mapping,
+    createMembers: [], createMeters: [], pendingMeters: [], diffs: [], conflicts: [], historicAssignments: historic, blockers: [],
+  };
+  if (!names.style && people.some(p => !byNumber.has(up(p.participantNumber))))
+    plan.blockers.push(`Namensformat nicht eindeutig erkennbar (${Math.round(names.confidence * 100)} % von ${names.compared}); keine Mitglieder angelegt`);
+
+  for (const p of people) {
+    const number = clean(p.participantNumber);
+    if (!number) { plan.conflicts.push({ reason: 'Teilnehmer ohne Mitgliedsnummer' }); continue; }
+    const target = byNumber.get(up(number));
+    const ownMeters = (p.meters || []).filter(m => chosen.get(up(m.meteringPoint))?.p === p);
+    // Zaehlpunkt schon bei einem anderen Mitglied -> nicht automatisch entscheiden.
+    const foreign = ownMeters.map(m => meterHome.get(up(m.meteringPoint))).filter(h => h && (!target || h.t.id !== target.id));
+    if (foreign.length) {
+      plan.conflicts.push({ memberNo: number, reason: 'Zaehlpunkt in eegabrechnung bei anderem Mitglied', meters: foreign.map(h => up(h.mp.meter_id || h.mp.zaehlpunkt)), otherMemberNo: foreign[0].t.mitglieds_nr });
+      continue;
+    }
+    if (!target) {
+      if (!names.style) continue;
+      const payload = memberPayload(p, names.style, memberStatus.mapping);
+      if (!payload.name1) { plan.conflicts.push({ memberNo: number, reason: 'Kein Name vorhanden' }); continue; }
+      plan.createMembers.push({ memberNo: number, payload });
+    } else {
+      const d = {};
+      if (names.style) {
+        const [n1, n2] = NAME_STYLES[names.style](p);
+        if (!same(n1, target.name1) || !same(n2, target.name2 || '')) d.name = { eegfaktura: [n1, n2], eegabrechnung: [target.name1, target.name2] };
+      }
+      const st = memberStatus.mapping[up(p.status)];
+      if (st && st !== up(target.status)) d.status = { eegfaktura: st, eegabrechnung: target.status };
+      const since = toDate(p.participantSince), tSince = toDate(target.beitritts_datum);
+      if (since && since !== tSince) d.beitritts_datum = { eegfaktura: since, eegabrechnung: tSince };
+      if (Object.keys(d).length) plan.diffs.push({ memberNo: number, targetId: target.id, ...d });
+    }
+    for (const m of ownMeters) {
+      const id = up(m.meteringPoint);
+      const home = meterHome.get(id);
+      if (!home && up(m.status) === 'INIT') { plan.pendingMeters.push({ memberNo: number, meter: id, reason: 'Anmeldung in EEGFaktura noch nicht abgeschlossen (INIT)' }); continue; }
+      if (!home) { plan.createMeters.push({ memberNo: number, targetMemberId: target?.id ?? null, payload: meterPayload(m, meterStatus.mapping), partFact: m.partFact ?? null }); continue; }
+      // eegabrechnung liefert in der Mitgliederliste: meter_id, direction, participation_factor, registriert_seit, abgemeldet_am.
+      const d = {};
+      const tDir = up(home.mp.direction || home.mp.energierichtung);
+      if (tDir && up(m.direction) !== tDir) d.direction = { eegfaktura: up(m.direction), eegabrechnung: tDir };
+      const pf = Number(m.partFact), tpf = Number(home.mp.participation_factor);
+      if (Number.isFinite(pf) && Number.isFinite(tpf) && tpf > 0 && Math.abs(pf - tpf) > 1e-6) d.participation_factor = { eegfaktura: pf, eegabrechnung: tpf };
+      if (up(m.status) === 'INACTIVE' && !home.mp.abgemeldet_am) d.abgemeldet = { eegfaktura: toDate(m.inactiveSince) || 'INACTIVE', eegabrechnung: null };
+      if (up(m.status) === 'ACTIVE' && home.mp.abgemeldet_am) d.abgemeldet = { eegfaktura: null, eegabrechnung: toDate(home.mp.abgemeldet_am) };
+      if (Object.keys(d).length) plan.diffs.push({ memberNo: number, meter: id, ...d });
+    }
+  }
+  plan.summary = {
+    sourceMembers: people.length, targetMembers: targets.length,
+    createMembers: plan.createMembers.length, createMeters: plan.createMeters.length, pendingMeters: plan.pendingMeters.length,
+    diffs: plan.diffs.length, conflicts: plan.conflicts.length, historicAssignments: historic.length, blockers: plan.blockers.length,
+  };
+  return plan;
+}
+
+// Fruehestes Datum aus den Stammdaten fuer die vollstaendige Erstuebertragung der Messdaten.
+export function earliestDate(people) {
+  const dates = [];
+  for (const p of people) for (const m of p.meters || []) for (const v of [m.activeSince, m.registeredSince]) { const d = toDate(v); if (d) dates.push(d); }
+  return dates.sort()[0] || null;
+}

@@ -1,6 +1,6 @@
 **WICHTIG: NICHT PRODUKTIONSFREIGEGEBEN. Siehe PRODUCTION-READINESS.md.**
 
-# EEGFaktura -> eegabrechnung Sync v2.5.0
+# EEGFaktura -> eegabrechnung Sync v2.6.0
 
 Liest Stammdaten und Viertelstundenwerte aus EEGFaktura, erzeugt daraus EDA-kompatible
 Energiedaten-XLSX fuer eegabrechnung, ruft die Import-Vorschau auf und gleicht Mitglieder
@@ -51,6 +51,27 @@ cat output/report.json
 ```
 
 Docker-Netz `app_default` und API-Host `app-eegabrechnung-api-1:8080` entsprechen der zuletzt bestaetigten Installation.
+
+## Stammdaten
+Bei jedem Lauf wird ein Plan erstellt (`output/<TENANT>-masterdata-plan.json`):
+- **Anlegen**, was in eegabrechnung fehlt: Mitglieder (auch ehemalige, Status `INACTIVE`, ohne
+  Zaehlpunkt) und Zaehlpunkte. Zaehlpunkte im EEGFaktura-Status `INIT` erst, wenn sie aktiv sind.
+- **Nur melden** (`diffs`): Abweichungen bei bestehenden Mitgliedern/Zaehlpunkten (Name, Status,
+  Beitrittsdatum, Teilnahmefaktor, Abmeldung). Nichts wird geaendert oder geloescht.
+- **Konflikte**: Zaehlpunkt in eegabrechnung bei einem anderen Mitglied (z. B. Mieterwechsel) -> manuell.
+- Namensformat (Name1/Name2) wird aus den bereits zugeordneten Mitgliedern abgelesen.
+- EEGFaktura liefert ueber die API **keine E-Mail, Adresse, IBAN und kein Austrittsdatum**; diese
+  Felder bleiben in eegabrechnung, wie sie sind, und muessen dort gepflegt werden.
+- Angelegt wird nur mit `mode: import`, `masterdata.create: true`, `write.verifiedMasterdataPlan: true`
+  und `SYNC_WRITE_CONFIRM=YES`. Stammdaten werden vor den Messdaten angelegt.
+
+## Vollstaendige Erstuebertragung
+`"startDate": "auto"` uebertraegt die Messdaten ab dem fruehesten Aktivierungsdatum der Zaehlpunkte.
+Einmalig manuell ausfuehren, danach wieder `null` (der Scheduler laedt laufend nach):
+
+```bash
+docker compose run --rm -e SYNC_WRITE_CONFIRM=YES eegfaktura-sync
+```
 
 ## Dauerbetrieb (solange EEGFaktura fuehrend ist)
 Der Dienst `eegfaktura-scheduler` laeuft dauerhaft und startet den Sync taeglich zur eingestellten

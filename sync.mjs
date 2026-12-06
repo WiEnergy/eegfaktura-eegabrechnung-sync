@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
 import { requireWriteGate, atomicJson } from './safety.mjs';
+import { planMasterdata, earliestDate } from './masterdata.mjs';
 import { api, eegfakturaAuth } from './http.mjs';
 import { peopleOf, meterMap, normRaw, mapReading, matrix, reconcile, dayWindows, toMillis, dataFingerprint, splitByTimestamps } from './lib.mjs';
 
@@ -65,7 +66,7 @@ const report = {
 };
 if (cfg.mapping?.generation?.residual == null) report.warnings.push('Generation residual channel not mapped: generation community share will be 0 in eegabrechnung');
 if (!Object.keys(cfg.mapping?.quality?.qovToLevel || {}).length) report.warnings.push('QOV quality mapping empty: eegabrechnung stores L0');
-report.warnings.push('Stammdaten writes not enabled (read-only reconciliation)');
+if (!(mode === 'import' && cfg.masterdata?.create === true)) report.warnings.push('Stammdaten: nur Plan, nichts angelegt (masterdata.create / mode import)');
 
 async function syncCommunity(c, bearer, eegs) {
   if (!c.tenant || !c.targetEegId) throw Error('Missing tenant/targetEegId');
@@ -90,7 +91,50 @@ async function syncCommunity(c, bearer, eegs) {
     report.warnings.push(`${c.tenant}: member reconciliation unavailable`);
   }
 
+  // ---- Stammdaten: fehlende Mitglieder und Zaehlpunkte anlegen (vor den Messdaten) ----
+  if (cfg.masterdata?.enabled !== false) {
+    try {
+      const members = await api(`${eegPath}/members`, { headers: bearer });
+      const plan = planMasterdata(people, members);
+      fs.writeFileSync(path.join(out, `${safe}-masterdata-plan.json`), JSON.stringify(plan, null, 2), { mode: 0o600 });
+      entry.masterdata = { ...plan.summary };
+      for (const b of plan.blockers) report.warnings.push(`${c.tenant}: ${b}`);
+      if (plan.conflicts.length) report.warnings.push(`${c.tenant}: ${plan.conflicts.length} Stammdaten-Konflikte (siehe ${safe}-masterdata-plan.json)`);
+      if (plan.diffs.length) report.warnings.push(`${c.tenant}: ${plan.diffs.length} Abweichungen bei bestehenden Stammdaten (nur gemeldet, nicht geaendert)`);
+      const wantWrite = mode === 'import' && cfg.masterdata?.create === true;
+      if (wantWrite && (plan.createMembers.length || plan.createMeters.length)) {
+        if (process.env.SYNC_WRITE_CONFIRM !== 'YES') throw Error('SYNC_WRITE_CONFIRM must be YES');
+        if (cfg.write?.verifiedMasterdataPlan !== true) throw Error('write.verifiedMasterdataPlan not set; check masterdata-plan.json first');
+        const created = { members: 0, meters: 0, failed: [] };
+        const newIds = new Map();
+        for (const cm of plan.createMembers) {
+          try {
+            const res = await api(`${eegPath}/members`, { method: 'POST', headers: { ...bearer, 'Content-Type': 'application/json' }, body: JSON.stringify(cm.payload), retry: false });
+            newIds.set(cm.memberNo, res?.id);
+            created.members++;
+          } catch (e) { created.failed.push({ memberNo: cm.memberNo, error: e.message }); }
+        }
+        for (const cmp of plan.createMeters) {
+          const memberId = cmp.targetMemberId || newIds.get(cmp.memberNo);
+          if (!memberId) { created.failed.push({ memberNo: cmp.memberNo, meter: cmp.payload.zaehlpunkt, error: 'Mitglied nicht angelegt' }); continue; }
+          try {
+            await api(`${eegPath}/members/${encodeURIComponent(memberId)}/meter-points`, { method: 'POST', headers: { ...bearer, 'Content-Type': 'application/json' }, body: JSON.stringify(cmp.payload), retry: false });
+            created.meters++;
+          } catch (e) { created.failed.push({ memberNo: cmp.memberNo, meter: cmp.payload.zaehlpunkt, error: e.message }); }
+        }
+        entry.masterdata.created = created;
+        if (created.failed.length) report.warnings.push(`${c.tenant}: ${created.failed.length} Stammdaten konnten nicht angelegt werden`);
+      }
+    } catch (e) {
+      entry.masterdataError = e.message;
+      report.warnings.push(`${c.tenant}: Stammdaten: ${e.message}`);
+    }
+  }
+
   const journalFile = path.join(out, `${safe}-import-journal.json`);
+  // "startDate": "auto" -> vollstaendige Erstuebertragung ab dem fruehesten Aktivierungsdatum.
+  const startDate = cfg.startDate === 'auto' ? earliestDate(people) : cfg.startDate;
+  if (cfg.startDate === 'auto') entry.startDate = startDate;
   const processFile = async (rows, file, batch) => {
     const missingResidual = rows.filter(r => r.direction === 'GENERATION' && r.residual === null).length;
     const missingQuality = rows.filter(r => !r.quality).length;
@@ -123,7 +167,7 @@ async function syncCommunity(c, bearer, eegs) {
     batch.import = { ...response, sha256: digest };
   };
 
-  for (const win of dayWindows({ days: cfg.days, batchDays: cfg.batchDays, startDate: cfg.startDate, endDate: cfg.endDate })) {
+  for (const win of dayWindows({ days: cfg.days, batchDays: cfg.batchDays, startDate, endDate: cfg.endDate })) {
     const range = { from: new Date(win.from).toISOString(), to: new Date(win.to).toISOString() };
     const fail = (batch, e) => {
       batch.error = e.message;

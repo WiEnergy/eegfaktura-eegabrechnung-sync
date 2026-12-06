@@ -33,12 +33,17 @@
       }
     }
   },
+  "masterdata": {
+    "enabled": true,
+    "create": false
+  },
   "write": {
     "verifiedQualityMapping": false,
     "verifiedTimezone": false,
     "verifiedGenerationMapping": false,
     "verifiedMemberReconciliation": false,
-    "conflictMode": "skip"
+    "conflictMode": "skip",
+    "verifiedMasterdataPlan": false
   },
   "schedule": {
     "dailyAt": "05:30",

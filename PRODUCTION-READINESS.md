@@ -42,7 +42,8 @@ syntaktische Importfaehigkeit.
 1. ~~Restueberschuss-Kanal~~ geklaert: value[1].
 2. ~~qov-Zuordnung~~ geklaert, siehe oben.
 3. ~~Intervallbeginn~~ geklaert: Intervallbeginn.
-4. Stammdaten-Schreiben (Mitglieder, Zaehlpunkte, Teilnahmefaktoren) ist nicht implementiert.
+4. Stammdaten: Anlegen fehlender Mitglieder/Zaehlpunkte umgesetzt (2.6.0). Aenderungen an bestehenden
+   Datensaetzen und Teilnahmefaktoren werden nur gemeldet.
 5. Schutz abgeschlossener Abrechnungslaeufe: eegabrechnung prueft das beim Energiedaten-Import nicht
    selbst; `skip` schuetzt vorhandene Werte, `overwrite` nicht.
 6. Ein globaler EEGFaktura-Endpunkt zur Auflistung aller Gemeinschaften ist nicht bestaetigt.

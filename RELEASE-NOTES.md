@@ -1,5 +1,13 @@
 # Release Notes
 
+## 2.6.0 (Dezember 2026)
+- Neu: Stammdaten-Uebernahme. Fehlende Mitglieder (auch ehemalige ohne Zaehlpunkt) und Zaehlpunkte
+  werden angelegt; Abweichungen und Konflikte nur gemeldet. Plan in `<TENANT>-masterdata-plan.json`.
+- Neu: `"startDate": "auto"` fuer die vollstaendige Erstuebertragung der Messdaten.
+- Konfiguration: Block `masterdata` (`enabled`, `create`), Freigabe `write.verifiedMasterdataPlan`.
+- Hinweis: Die Service-API von eegabrechnung wird bewusst nicht genutzt (ihr Upsert wuerde bei
+  bestehenden Mitgliedern IBAN, Adresse, E-Mail und Tarifzuordnung leeren).
+
 ## 2.5.0 (Dezember 2026)
 - Neu: Dauerbetrieb `scheduler.mjs` / Dienst `eegfaktura-scheduler` (taeglich, monatliches Nachladen,
   optionaler Webhook, Zustandsdatei, Berichtsarchiv `output/reports/`).
