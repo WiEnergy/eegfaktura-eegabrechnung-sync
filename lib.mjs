@@ -76,6 +76,14 @@ export function mapReading(id, d, meta, mapping) {
   if (!Number.isInteger(m?.total)) throw Error(`mapping.${dir === 'GENERATION' ? 'generation' : 'consumption'}.total must be a channel index`);
   const keys = dir === 'GENERATION' ? ['total', 'residual'] : ['total', 'community', 'self'];
   const row = { meter: id, direction: dir, ts: iso(d.ts), quality: '' };
+  // Qualitaet zuerst: "skip" (z. B. qov 0 = keine Daten vor Datenbeginn) -> Intervall wird nicht uebernommen.
+  const q = d.qov?.[m.total];
+  const quality = mapping?.quality?.qovToLevel?.[String(q)];
+  if (quality === 'skip') return null;
+  if (quality) {
+    if (!QUALITY_LEVELS.includes(quality)) throw Error(`Invalid quality ${quality}`);
+    row.quality = quality;
+  }
   for (const key of keys) {
     const idx = m[key];
     if (idx === null || idx === undefined) { row[key] = null; continue; }
@@ -85,12 +93,6 @@ export function mapReading(id, d, meta, mapping) {
     const v = Number(raw);
     if (!Number.isFinite(v) || v < 0) throw Error(`Bad ${key} value ${id} ${row.ts}`);
     row[key] = v;
-  }
-  const q = d.qov?.[m.total];
-  const quality = mapping?.quality?.qovToLevel?.[String(q)];
-  if (quality) {
-    if (!QUALITY_LEVELS.includes(quality)) throw Error(`Invalid quality ${quality}`);
-    row.quality = quality;
   }
   return row;
 }
@@ -138,6 +140,19 @@ export function matrix(rows) {
     result.push(line);
   }
   return result;
+}
+
+// Das breite Layout verlangt fuer alle Zaehlpunkte einer Datei dieselben Zeitstempel (Luecke = 0).
+// Zaehlpunkte mit Luecken (Datenbeginn im Zeitraum, uebersprungene Qualitaet) kommen in eigene Dateien.
+export function splitByTimestamps(rows) {
+  const byMeter = new Map();
+  for (const r of rows) (byMeter.get(r.meter) || byMeter.set(r.meter, []).get(r.meter)).push(r);
+  const groups = new Map();
+  for (const own of byMeter.values()) {
+    const key = own.map(r => r.ts).sort().join(',');
+    (groups.get(key) || groups.set(key, []).get(key)).push(...own);
+  }
+  return [...groups.values()].sort((a, b) => b.length - a.length);
 }
 
 // Inhaltlicher Fingerabdruck fuer das Importjournal. Die XLSX-Datei selbst enthaelt

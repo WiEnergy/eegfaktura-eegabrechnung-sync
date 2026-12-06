@@ -1,5 +1,11 @@
 # Release Notes
 
+## 2.4.0 (Dezember 2026)
+- Qualitaets-Mapping fuer EEGFaktura nachgewiesen: qov 0 = keine Daten, 1 = L1, 2 = L2, 3 = L3.
+- Neu: `qovToLevel`-Wert `"skip"` uebernimmt ein Intervall nicht (Standard fuer qov 0 und L3).
+- Zaehlpunkte mit Luecken werden in eigene Dateien je Zeitfenster aufgeteilt statt den Lauf abzubrechen.
+- Konfiguration: `mapping.quality.qovToLevel` auf `{"0":"skip","1":"L1","2":"L2","3":"skip"}` setzen.
+
 ## 2.3.2 (Dezember 2026)
 - `compare.mjs` zeigt qov-Haeufigkeiten und Muster je Zaehlpunkt gegen das Summary.
 - `config.example.json`: Restueberschuss der Erzeuger in value[1] (per compare.mjs nachgewiesen).

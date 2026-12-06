@@ -82,3 +82,20 @@ test('fingerprint depends on content, not on file creation time', () => {
   assert.notEqual(dataFingerprint('eeg', [r]), dataFingerprint('eeg', [{ ...r, total: 0.04 }]));
   assert.notEqual(dataFingerprint('eeg', [r]), dataFingerprint('other', [r]));
 });
+
+test('qov mapped to "skip" drops the interval', () => {
+  const map = { ...consumption, quality: { qovToLevel: { 0: 'skip', 1: 'L1' } } };
+  assert.equal(mapReading(id, { ...d, qov: [0, 0, 0] }, { direction: 'CONSUMPTION' }, map), null);
+  assert.equal(mapReading(id, d, { direction: 'CONSUMPTION' }, map).quality, 'L1');
+});
+
+test('meters with gaps go into separate files, no zero-filled intervals', async () => {
+  const { splitByTimestamps } = await import('../lib.mjs');
+  const r = (meter, ts) => ({ meter, direction: 'CONSUMPTION', ts, total: 1, community: 0, self: 0, quality: 'L1' });
+  const t1 = '2026-10-01T00:00:00.000Z', t2 = '2026-10-01T00:15:00.000Z';
+  const groups = splitByTimestamps([r('A', t1), r('A', t2), r('B', t1), r('B', t2), r('C', t2)]);
+  assert.equal(groups.length, 2);
+  assert.deepEqual([...new Set(groups[0].map(x => x.meter))], ['A', 'B']);
+  assert.deepEqual(groups[1].map(x => x.meter), ['C']);
+  for (const g of groups) matrix(g); // jede Gruppe ist ohne Luecken darstellbar
+});

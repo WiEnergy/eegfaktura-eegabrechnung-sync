@@ -26,11 +26,21 @@ syntaktische Importfaehigkeit.
 - `compare.mjs` auf dem Server (06.12.2026, Oktober-Report, 86 Zaehlpunkte): alle Kanaele 100 %
   uebereinstimmend. Verbrauch value[0]/[1]/[2] = Gesamt/Anteil/Eigendeckung, Erzeugung value[0] = Gesamt,
   **value[1] = Restueberschuss**. Zeitstempel = Intervallbeginn, Wiener Zeit im Report -> Sync (UTC) korrekt.
-  qov-Werte 0/1/2 vorhanden, Zuordnung zu L0-L3 noch offen.
+  qov-Zuordnung aus Oktober-, November- und Dezember-Report (06.12.2026) abgeleitet:
+  - **qov 0 = keine Daten** (vor Datenbeginn): Zaehlpunkte mit Datenbeginn 12./15./22.10. haben genau
+    1056/1344/2016 Intervalle mit qov 0, alle Werte dort 0. -> `"skip"`, nicht als L0 importieren
+    (eegabrechnung rechnet L0 ab).
+  - **qov 2 = L2, qov 3 = L3**: Das Summary zaehlt je Zaehlpunkt die Intervalle, in denen *irgendein*
+    Zaehlpunkt der Gemeinschaft diese Qualitaet hat. Oktober: qov 2 bei drei Zaehlpunkten 16+384+96 = 496
+    = Summary L2 496; November: qov 2 = 2+2 = L2 4, qov 3 = 576 = L3 576; Dezember: L3 480 = alle Intervalle.
+  - **qov 1 = L1** (Normalfall, im Summary nicht aufgefuehrt).
+  - L3 (fehlerhaft/vorlaeufig, z. B. die letzten Tage) wird standardmaessig uebersprungen und mit spaeteren
+    Laeufen nachgeholt, sobald endgueltige Werte vorliegen. Ein Import als L3 wuerde spaetere Korrekturen
+    als Konflikt blockieren.
 
 ## Weiterhin nicht verifiziert
 1. ~~Restueberschuss-Kanal~~ geklaert: value[1].
-2. Zuordnung der `qov`-Codes zu L0-L3.
+2. ~~qov-Zuordnung~~ geklaert, siehe oben.
 3. ~~Intervallbeginn~~ geklaert: Intervallbeginn.
 4. Stammdaten-Schreiben (Mitglieder, Zaehlpunkte, Teilnahmefaktoren) ist nicht implementiert.
 5. Schutz abgeschlossener Abrechnungslaeufe: eegabrechnung prueft das beim Energiedaten-Import nicht

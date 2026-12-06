@@ -1,6 +1,6 @@
 **WICHTIG: NICHT PRODUKTIONSFREIGEGEBEN. Siehe PRODUCTION-READINESS.md.**
 
-# EEGFaktura -> eegabrechnung Sync v2.3.2
+# EEGFaktura -> eegabrechnung Sync v2.4.0
 
 Liest Stammdaten und Viertelstundenwerte aus EEGFaktura, erzeugt daraus EDA-kompatible
 Energiedaten-XLSX fuer eegabrechnung, ruft die Import-Vorschau auf und gleicht Mitglieder
@@ -14,7 +14,10 @@ lesend ab. Ein Schreibimport ist vorhanden, aber hinter mehreren Freigaben gespe
 - Messdatenabruf in 50-Zaehlpunkt-Paketen; Zeitfenster als ganze Tage in Europe/Vienna,
   halboffen `[von, bis)`. Standard-Ende ist heute 00:00, damit der unvollstaendige laufende Tag nicht mitkommt.
 - Mapping Verbrauch: `value[0]` Gesamt, `value[1]` Gemeinschaftsanteil, `value[2]` Eigendeckung.
-- Fehlende Intervalle oder Kanalwerte brechen das Paket ab, statt als 0 importiert zu werden.
+- Fehlende Intervalle oder Kanalwerte werden nie als 0 importiert. Zaehlpunkte mit Luecken (Datenbeginn im
+  Zeitraum, uebersprungene Qualitaet) kommen in eigene Dateien (`...-2.xlsx`).
+- Uebersprungene L3-Werte werden nachgeholt, solange sie im Zeitfenster liegen; bei laenger offenen
+  L3-Werten gelegentlich mit `startDate` nachladen.
 - Zeitstempel als UTC-Wandzeit. eegabrechnung parst XLSX-Zeiten ohne Zone als UTC und speichert
   EDA-XML-Messwerte ebenfalls als UTC-Zeitpunkte -> konsistent, keine Sommerzeit-Mehrdeutigkeit.
 - `report.json` wird auch bei Abbruch geschrieben (`status`: `ok`, `completed_with_errors`, `failed`).
@@ -25,7 +28,7 @@ lesend ab. Ein Schreibimport ist vorhanden, aber hinter mehreren Freigaben gespe
 | `days` / `batchDays` | Zeitraum rueckwirkend ab heute 00:00 bzw. Tage pro XLSX (max. 31) |
 | `startDate` / `endDate` | optional `YYYY-MM-DD` fuer Nachladen; `endDate` exklusiv |
 | `mode` | `preview` (Standard) oder `import` |
-| `mapping.*` | Kanalindizes; `total` ist Pflicht, `qovToLevel` z. B. `{"1":"L1"}` erst nach Verifikation |
+| `mapping.*` | Kanalindizes; `total` ist Pflicht. EEGFaktura (nachgewiesen): Erzeuger-Restueberschuss `value[1]`, `qovToLevel` `{"0":"skip","1":"L1","2":"L2","3":"skip"}`. `skip` = Intervall nicht uebernehmen |
 | `write.conflictMode` | `skip` oder `overwrite` -> wird als `?mode=` an eegabrechnung uebergeben |
 | `write.verified*` | Freigabeflags, nur nach eigenem Nachweis setzen |
 

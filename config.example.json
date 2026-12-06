@@ -25,7 +25,12 @@
       "residual": 1
     },
     "quality": {
-      "qovToLevel": {}
+      "qovToLevel": {
+        "0": "skip",
+        "1": "L1",
+        "2": "L2",
+        "3": "skip"
+      }
     }
   },
   "write": {

@@ -4,7 +4,7 @@ import path from 'node:path';
 import ExcelJS from 'exceljs';
 import { requireWriteGate, atomicJson } from './safety.mjs';
 import { api, eegfakturaAuth } from './http.mjs';
-import { peopleOf, meterMap, normRaw, mapReading, matrix, reconcile, dayWindows, toMillis, dataFingerprint } from './lib.mjs';
+import { peopleOf, meterMap, normRaw, mapReading, matrix, reconcile, dayWindows, toMillis, dataFingerprint, splitByTimestamps } from './lib.mjs';
 
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const BATCH_METERS = 50;
@@ -74,12 +74,43 @@ async function syncCommunity(c, bearer, eegs) {
   }
 
   const journalFile = path.join(out, `${safe}-import-journal.json`);
+  const processFile = async (rows, file, batch) => {
+    const missingResidual = rows.filter(r => r.direction === 'GENERATION' && r.residual === null).length;
+    const missingQuality = rows.filter(r => !r.quality).length;
+    batch.validation = { generationRows: rows.filter(r => r.direction === 'GENERATION').length, missingResidual, missingQuality };
+    if (missingResidual) report.warnings.push(`${batch.file}: ${missingResidual} generation rows without residual; NOT billable`);
+    if (missingQuality) report.warnings.push(`${batch.file}: ${missingQuality} rows without verified quality; NOT billable`);
+
+    await saveXlsx(matrix(rows), file);
+    batch.preview = await api(`${eegPath}/import/energiedaten/preview`, { method: 'POST', headers: bearer, body: xlsxForm(file) });
+    if (batch.preview?.total_rows !== rows.length) report.warnings.push(`${batch.file}: preview count ${batch.preview?.total_rows} != ${rows.length}`);
+    if (batch.preview?.skipped_meters) report.warnings.push(`${batch.file}: ${batch.preview.skipped_meters} meters unknown in eegabrechnung`);
+    if (mode !== 'import') return;
+
+    requireWriteGate(cfg, rows, batch.preview);
+    const digest = dataFingerprint(c.targetEegId, rows);
+    const journal = fs.existsSync(journalFile) ? JSON.parse(fs.readFileSync(journalFile, 'utf8')) : {};
+    if (journal[digest]?.status === 'done') { batch.import = { skipped: 'already imported', sha256: digest }; return; }
+    if (journal[digest]?.status === 'pending') throw Error(`Uncertain previous import ${digest}. Inspect journal and eegabrechnung before retry`);
+    atomicJson(journalFile, { ...journal, [digest]: { status: 'pending', file: batch.file, at: new Date().toISOString() } });
+    const response = await api(`${eegPath}/import/energiedaten?mode=${encodeURIComponent(cfg.write.conflictMode)}`, {
+      method: 'POST', headers: bearer, body: xlsxForm(file), retry: false, timeout: 600_000,
+    });
+    atomicJson(journalFile, { ...journal, [digest]: { status: 'done', file: batch.file, at: new Date().toISOString(), response } });
+    batch.import = { ...response, sha256: digest };
+  };
+
   for (const win of dayWindows({ days: cfg.days, batchDays: cfg.batchDays, startDate: cfg.startDate, endDate: cfg.endDate })) {
-    const file = path.join(out, `${safe}-${win.label}.xlsx`);
-    const batch = { file: path.basename(file), from: new Date(win.from).toISOString(), to: new Date(win.to).toISOString(), rows: 0 };
-    entry.batches.push(batch);
+    const range = { from: new Date(win.from).toISOString(), to: new Date(win.to).toISOString() };
+    const fail = (batch, e) => {
+      batch.error = e.message;
+      report.warnings.push(`${batch.file}: ${e.message}`);
+      if (mode === 'import') throw e; // im Importmodus beim ersten Fehler anhalten
+    };
+    let rows = [];
+    const skipped = {};
+    const fetchInfo = { file: `${safe}-${win.label}.xlsx`, ...range, rows: 0 };
     try {
-      const rows = [];
       let outside = 0;
       for (let i = 0; i < meters.length; i += BATCH_METERS) {
         const cps = meters.slice(i, i + BATCH_METERS).map(meteringPoint => ({ meteringPoint }));
@@ -94,43 +125,32 @@ async function syncCommunity(c, bearer, eegs) {
             // Grenzintervall doppelt (in zwei Paketen) liefern.
             const ts = toMillis(d.ts);
             if (ts < win.from || ts >= win.to) { outside++; continue; }
-            rows.push(mapReading(meter.meter, d, meta.get(meter.meter), cfg.mapping));
+            const row = mapReading(meter.meter, d, meta.get(meter.meter), cfg.mapping);
+            if (row) rows.push(row);
+            else {
+              const totalIdx = meta.get(meter.meter).direction === 'GENERATION' ? cfg.mapping.generation.total : cfg.mapping.consumption.total;
+              const k = 'qov ' + String(d.qov?.[totalIdx]);
+              skipped[k] = (skipped[k] || 0) + 1;
+            }
           }
         }
       }
-      batch.rows = rows.length;
-      if (outside) batch.ignoredOutsideWindow = outside;
-      if (!rows.length) { batch.warning = 'No readings returned'; continue; }
-
-      const missingResidual = rows.filter(r => r.direction === 'GENERATION' && r.residual === null).length;
-      const missingQuality = rows.filter(r => !r.quality).length;
-      batch.validation = { generationRows: rows.filter(r => r.direction === 'GENERATION').length, missingResidual, missingQuality };
-      if (missingResidual) report.warnings.push(`${c.tenant} ${win.label}: ${missingResidual} generation rows without residual; NOT billable`);
-      if (missingQuality) report.warnings.push(`${c.tenant} ${win.label}: ${missingQuality} rows without verified quality; NOT billable`);
-
-      const table = matrix(rows);
-      await saveXlsx(table, file);
-
-      batch.preview = await api(`${eegPath}/import/energiedaten/preview`, { method: 'POST', headers: bearer, body: xlsxForm(file) });
-      if (batch.preview?.total_rows !== rows.length) report.warnings.push(`${c.tenant} ${win.label}: preview count ${batch.preview?.total_rows} != ${rows.length}`);
-      if (batch.preview?.skipped_meters) report.warnings.push(`${c.tenant} ${win.label}: ${batch.preview.skipped_meters} meters unknown in eegabrechnung`);
-      if (mode !== 'import') continue;
-
-      requireWriteGate(cfg, rows, batch.preview);
-      const digest = dataFingerprint(c.targetEegId, rows);
-      const journal = fs.existsSync(journalFile) ? JSON.parse(fs.readFileSync(journalFile, 'utf8')) : {};
-      if (journal[digest]?.status === 'done') { batch.import = { skipped: 'already imported', sha256: digest }; continue; }
-      if (journal[digest]?.status === 'pending') throw Error(`Uncertain previous import ${digest}. Inspect journal and eegabrechnung before retry`);
-      atomicJson(journalFile, { ...journal, [digest]: { status: 'pending', file: batch.file, at: new Date().toISOString() } });
-      const response = await api(`${eegPath}/import/energiedaten?mode=${encodeURIComponent(cfg.write.conflictMode)}`, {
-        method: 'POST', headers: bearer, body: xlsxForm(file), retry: false, timeout: 600_000,
-      });
-      atomicJson(journalFile, { ...journal, [digest]: { status: 'done', file: batch.file, at: new Date().toISOString(), response } });
-      batch.import = { ...response, sha256: digest };
+      if (outside) fetchInfo.ignoredOutsideWindow = outside;
     } catch (e) {
-      batch.error = e.message;
-      report.warnings.push(`${c.tenant} ${win.label}: ${e.message}`);
-      if (mode === 'import') throw e; // im Importmodus beim ersten Fehler anhalten
+      entry.batches.push(fetchInfo);
+      fail(fetchInfo, e);
+      continue;
+    }
+    if (!rows.length) { entry.batches.push({ ...fetchInfo, warning: 'No readings returned', skippedByQuality: skipped }); continue; }
+
+    const groups = splitByTimestamps(rows);
+    for (const [g, groupRows] of groups.entries()) {
+      const name = `${safe}-${win.label}${groups.length > 1 ? `-${g + 1}` : ''}.xlsx`;
+      const batch = { file: name, ...range, rows: groupRows.length, meters: new Set(groupRows.map(r => r.meter)).size };
+      if (g === 0 && Object.keys(skipped).length) batch.skippedByQuality = skipped;
+      if (g === 0 && fetchInfo.ignoredOutsideWindow) batch.ignoredOutsideWindow = fetchInfo.ignoredOutsideWindow;
+      entry.batches.push(batch);
+      try { await processFile(groupRows, path.join(out, name), batch); } catch (e) { fail(batch, e); }
     }
   }
   console.log(`${c.tenant}: ${people.length} participants, ${meters.length} meters, ${entry.batches.reduce((a, b) => a + b.rows, 0)} readings`);
