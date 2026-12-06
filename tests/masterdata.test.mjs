@@ -63,12 +63,13 @@ test('missing meter on existing member is created', () => {
   });
 });
 
-test('meters still in registration (INIT) are not created yet', () => {
+test('INIT meters: without activation date pending, with activation date created', () => {
   const { people, targets } = base();
-  people[1].meters.push(meter(12, 'INIT'));
+  people[1].meters.push(meter(12, 'INIT', { activeSince: '0001-01-01T00:00:00Z' }));
+  people[1].meters.push(meter(13, 'INIT', { activeSince: '2026-04-13' }));
   const plan = planMasterdata(people, targets);
-  assert.equal(plan.createMeters.length, 0);
-  assert.equal(plan.pendingMeters.length, 1);
+  assert.deepEqual(plan.pendingMeters.map(p => p.meter), [ZP(12)]);
+  assert.deepEqual(plan.createMeters.map(c => [c.payload.zaehlpunkt, c.payload.status]), [[ZP(13), 'ACTIVATED']]);
 });
 
 test('meter active at another member in eegabrechnung -> conflict, nothing created', () => {

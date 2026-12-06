@@ -1,5 +1,10 @@
 # Release Notes
 
+## 2.8.2 (Dezember 2026)
+- Zaehlpunkte im EEGFaktura-Status INIT mit Aktivierungsdatum werden angelegt (liefern bereits Daten).
+- Messwerte von Zaehlpunkten, die eegabrechnung nicht kennt, werden aus den Dateien herausgenommen und
+  gemeldet (`skippedUnknownMeters`), statt die ganze Datei zu blockieren.
+
 ## 2.8.1 (Dezember 2026)
 - Platzhalterdaten aus EEGFaktura (0001-01-01, 2999-12-31) werden ignoriert; behebt "Invalid date 1-01-01" bei `startDate: auto`.
 

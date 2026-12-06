@@ -226,7 +226,9 @@ export function planMasterdata(people, targetResponse) {
     for (const m of ownMeters) {
       const id = up(m.meteringPoint);
       const home = meterHome.get(id);
-      if (!home && up(m.status) === 'INIT') { plan.pendingMeters.push({ memberNo: number, meter: id, reason: 'Anmeldung in EEGFaktura noch nicht abgeschlossen (INIT)' }); continue; }
+      // INIT ohne Aktivierungsdatum: Anmeldung laeuft noch -> spaeter. Mit Aktivierungsdatum liefert
+      // der Zaehlpunkt bereits Daten und wird angelegt.
+      if (!home && up(m.status) === 'INIT' && !toDate(m.activeSince)) { plan.pendingMeters.push({ memberNo: number, meter: id, reason: 'Anmeldung in EEGFaktura noch nicht abgeschlossen (INIT, ohne Aktivierungsdatum)' }); continue; }
       if (!home) { plan.createMeters.push({ memberNo: number, targetMemberId: target?.id ?? null, payload: meterPayload(m, meterStatus.mapping), partFact: m.partFact ?? null }); continue; }
       // eegabrechnung liefert in der Mitgliederliste: meter_id, direction, participation_factor, registriert_seit, abgemeldet_am.
       const d = {};

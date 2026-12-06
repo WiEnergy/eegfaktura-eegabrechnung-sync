@@ -189,6 +189,16 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
     }
   }
 
+  // Zaehlpunkte, die eegabrechnung kennt (nach dem Anlegen neu gelesen). Messwerte anderer Zaehlpunkte
+  // werden herausgenommen und gemeldet, statt die ganze Datei zu blockieren.
+  let knownMeters = null;
+  try {
+    const tm = await api(`${eegPath}/members`, { headers: bearer });
+    const list = Array.isArray(tm) ? tm : Array.isArray(tm?.members) ? tm.members : Array.isArray(tm?.data) ? tm.data : [];
+    knownMeters = new Set(list.flatMap(m => (m.meter_points || []).map(mp => String(mp.meter_id || mp.zaehlpunkt || '').trim().toUpperCase())));
+  } catch (e) { report.warnings.push(`${c.tenant}: Zaehlpunkte in eegabrechnung nicht lesbar (${e.message}); keine Vorfilterung`); }
+  const unknownTotal = {};
+
   const journalFile = path.join(out, `${safe}-import-journal.json`);
   // "startDate": "auto" -> vollstaendige Erstuebertragung ab dem fruehesten Aktivierungsdatum.
   const startDate = cfg.startDate === 'auto' ? earliestDate(people) : cfg.startDate;
@@ -237,6 +247,7 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
     };
     let rows = [];
     const skipped = {};
+    const unknownInWindow = {};
     const fetchInfo = { file: `${safe}-${win.label}.xlsx`, ...range, rows: 0 };
     try {
       let outside = 0;
@@ -248,6 +259,11 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
         });
         for (const meter of normRaw(raw)) {
           if (!meta.has(meter.meter)) throw Error('Unexpected meter ' + meter.meter);
+          if (knownMeters && !knownMeters.has(meter.meter)) {
+            const n = meter.data.filter(d => { const t = toMillis(d.ts); return t >= win.from && t < win.to; }).length;
+            if (n) { unknownInWindow[meter.meter] = (unknownInWindow[meter.meter] || 0) + n; unknownTotal[meter.meter] = (unknownTotal[meter.meter] || 0) + n; }
+            continue;
+          }
           for (const d of meter.data) {
             // Halboffenes Fenster [from,to): ein inklusives API-Ende wuerde sonst das
             // Grenzintervall doppelt (in zwei Paketen) liefern.
@@ -276,11 +292,15 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
       const name = `${safe}-${win.label}${groups.length > 1 ? `-${g + 1}` : ''}.xlsx`;
       const batch = { file: name, ...range, rows: groupRows.length, meters: new Set(groupRows.map(r => r.meter)).size };
       if (g === 0 && Object.keys(skipped).length) batch.skippedByQuality = skipped;
+      if (g === 0 && Object.keys(unknownInWindow).length) batch.skippedUnknownMeters = unknownInWindow;
       if (g === 0 && fetchInfo.ignoredOutsideWindow) batch.ignoredOutsideWindow = fetchInfo.ignoredOutsideWindow;
       entry.batches.push(batch);
       try { await processFile(groupRows, path.join(out, name), batch); } catch (e) { fail(batch, e); }
     }
   }
+  if (Object.keys(unknownTotal).length)
+    report.warnings.push(`${c.tenant}: Messwerte von ${Object.keys(unknownTotal).length} Zaehlpunkten nicht uebertragen, da in eegabrechnung unbekannt: ${Object.entries(unknownTotal).map(([m, n]) => `${m} (${n})`).join(', ')}`);
+  entry.unknownMeters = unknownTotal;
   console.log(`${c.tenant}: ${people.length} participants, ${meters.length} meters, ${entry.batches.reduce((a, b) => a + b.rows, 0)} readings`);
 }
 
