@@ -1,5 +1,12 @@
 # Release Notes
 
+## 2.5.0 (Dezember 2026)
+- Neu: Dauerbetrieb `scheduler.mjs` / Dienst `eegfaktura-scheduler` (taeglich, monatliches Nachladen,
+  optionaler Webhook, Zustandsdatei, Berichtsarchiv `output/reports/`).
+- Blockierte Dateien werden uebersprungen statt den Importlauf abzubrechen.
+- Sperrdatei gegen parallele Laeufe. Standard-Zeitfenster 14 Tage.
+- Konfiguration: neuer Block `schedule` (siehe README).
+
 ## 2.4.0 (Dezember 2026)
 - Qualitaets-Mapping fuer EEGFaktura nachgewiesen: qov 0 = keine Daten, 1 = L1, 2 = L2, 3 = L3.
 - Neu: `qovToLevel`-Wert `"skip"` uebernimmt ein Intervall nicht (Standard fuer qov 0 und L3).

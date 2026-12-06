@@ -1,6 +1,6 @@
 **WICHTIG: NICHT PRODUKTIONSFREIGEGEBEN. Siehe PRODUCTION-READINESS.md.**
 
-# EEGFaktura -> eegabrechnung Sync v2.4.0
+# EEGFaktura -> eegabrechnung Sync v2.5.0
 
 Liest Stammdaten und Viertelstundenwerte aus EEGFaktura, erzeugt daraus EDA-kompatible
 Energiedaten-XLSX fuer eegabrechnung, ruft die Import-Vorschau auf und gleicht Mitglieder
@@ -51,6 +51,31 @@ cat output/report.json
 ```
 
 Docker-Netz `app_default` und API-Host `app-eegabrechnung-api-1:8080` entsprechen der zuletzt bestaetigten Installation.
+
+## Dauerbetrieb (solange EEGFaktura fuehrend ist)
+Der Dienst `eegfaktura-scheduler` laeuft dauerhaft und startet den Sync taeglich zur eingestellten
+Wiener Uhrzeit. Am `backfillDay` des Monats wird zusaetzlich ab dem Ersten des Vormonats nachgeladen,
+damit spaet endgueltig gewordene L3-Werte nicht verloren gehen.
+
+```json
+"schedule": { "dailyAt": "05:30", "days": 14, "backfillDay": 5, "mode": "preview",
+              "runOnStart": false, "webhookUrl": null, "notifyAlways": false }
+```
+
+```bash
+docker compose up -d --build eegfaktura-scheduler
+docker compose logs -f eegfaktura-scheduler
+cat output/scheduler-state.json        # naechster Lauf, letztes Ergebnis
+ls output/reports/                     # Berichtsarchiv (letzte 120)
+```
+
+- `schedule.mode` gilt nur fuer den Scheduler; `mode` oben fuer manuelle Laeufe. Fuer automatische
+  Importe `schedule.mode: "import"` und in `.env` `SYNC_WRITE_CONFIRM=YES`.
+- Eine Datei, die die Pruefung nicht besteht (z. B. Konflikt), wird uebersprungen und gemeldet; die
+  anderen werden importiert. Ein unsicherer Zustand (Upload abgebrochen, Journal `pending`) stoppt den Lauf.
+- `webhookUrl`: optional, erhaelt bei jedem Lauf mit Fehlern oder Sperren eine JSON-Zusammenfassung.
+- Eine Sperrdatei verhindert, dass ein manueller Lauf parallel zum Scheduler laeuft.
+- Aenderungen an `config.json` greifen ab dem naechsten Lauf, ohne Neustart.
 
 ## Mapping pruefen: Vergleich mit einem EDA-Export
 `compare.mjs` legt einen EDA-Energiedaten-Export oder einen EEGFaktura-Energy-Report

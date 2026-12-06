@@ -285,3 +285,32 @@ export function reconcile(people, targetResponse) {
     note: 'Read-only reconciliation. Unmatched does not mean missing. No create/update/delete.',
   };
 }
+
+// ---- Zeitplan fuer den Dauerbetrieb (Wiener Zeit) ----
+
+// Naechster Zeitpunkt "HH:MM" Wiener Zeit nach now (UTC-Millisekunden).
+export function nextDailyRun(now, dailyAt = '05:30') {
+  const m = String(dailyAt).match(/^(\d{1,2}):(\d{2})$/);
+  if (!m || +m[1] > 23 || +m[2] > 59) throw Error(`schedule.dailyAt must be HH:MM, got ${dailyAt}`);
+  let date = viennaDate(now);
+  for (let i = 0; i < 3; i++) {
+    const [y, mo, d] = date.split('-').map(Number);
+    const t = viennaLocalToUtc(Date.UTC(y, mo - 1, d, +m[1], +m[2]));
+    if (t > now) return t;
+    date = addDays(date, 1);
+  }
+  throw Error('Could not compute next run');
+}
+
+// Was ein Lauf an einem Kalendertag tut: taeglich die letzten `days` Tage; am `backfillDay`
+// zusaetzlich ab dem Ersten des Vormonats (holt spaet endgueltig gewordene L3-Werte nach).
+export function planRun(date, schedule = {}) {
+  const backfillDay = schedule.backfillDay ?? 5;
+  const day = Number(date.slice(8, 10));
+  if (backfillDay && day === Number(backfillDay)) {
+    const [y, mo] = date.split('-').map(Number);
+    const prev = new Date(Date.UTC(y, mo - 2, 1)).toISOString().slice(0, 10);
+    return { kind: 'backfill', startDate: prev, endDate: date };
+  }
+  return { kind: 'daily', days: schedule.days ?? 14 };
+}

@@ -8,7 +8,7 @@
       "targetEegId": "abbb36c6-299c-402e-975c-a512df1c33d7"
     }
   ],
-  "days": 7,
+  "days": 14,
   "batchDays": 7,
   "startDate": null,
   "endDate": null,
@@ -39,5 +39,14 @@
     "verifiedGenerationMapping": false,
     "verifiedMemberReconciliation": false,
     "conflictMode": "skip"
+  },
+  "schedule": {
+    "dailyAt": "05:30",
+    "days": 14,
+    "backfillDay": 5,
+    "mode": "preview",
+    "runOnStart": false,
+    "webhookUrl": null,
+    "notifyAlways": false
   }
 }

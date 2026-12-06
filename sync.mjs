@@ -10,6 +10,12 @@ const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.s
 const BATCH_METERS = 50;
 
 const cfg = JSON.parse(fs.readFileSync(process.env.SYNC_CONFIG || '/app/config.json', 'utf8'));
+// Vom Scheduler gesetzte Uebersteuerungen fuer einen einzelnen Lauf.
+const env = process.env;
+if (env.SYNC_MODE) cfg.mode = env.SYNC_MODE;
+if (env.SYNC_DAYS) cfg.days = Number(env.SYNC_DAYS);
+if (env.SYNC_START_DATE !== undefined) cfg.startDate = env.SYNC_START_DATE || null;
+if (env.SYNC_END_DATE !== undefined) cfg.endDate = env.SYNC_END_DATE || null;
 // "validate" war bisher erlaubt, aber ohne eigene Funktion -> wie preview behandeln.
 const mode = !cfg.mode || cfg.mode === 'validate' ? 'preview' : cfg.mode;
 const base = (cfg.sourceBase || 'https://eegfaktura.at').replace(/\/$/, '');
@@ -21,6 +27,17 @@ for (const key of ['EEGFAKTURA_USER', 'EEGFAKTURA_PASS', 'EEGABRECHNUNG_EMAIL', 
 if (!['preview', 'import'].includes(mode)) throw Error(`Unsupported mode ${mode} (preview|import)`);
 if (!Array.isArray(cfg.communities) || !cfg.communities.length) throw Error('No communities configured');
 fs.mkdirSync(out, { recursive: true });
+
+// Sperrdatei: Scheduler und manueller Lauf duerfen nicht gleichzeitig schreiben.
+const lockFile = path.join(out, '.sync.lock');
+try {
+  const age = Date.now() - fs.statSync(lockFile).mtimeMs;
+  if (age < 6 * 3600e3) { console.error(`Another sync is running (lock ${Math.round(age / 60e3)} min old): ${lockFile}`); process.exit(3); }
+  fs.unlinkSync(lockFile); // veraltete Sperre nach Absturz
+} catch (e) { if (e.code !== 'ENOENT') throw e; }
+fs.writeFileSync(lockFile, String(process.pid), { flag: 'wx' });
+const releaseLock = () => { try { fs.unlinkSync(lockFile); } catch {} };
+process.on('exit', releaseLock);
 
 const auth = eegfakturaAuth();
 
@@ -87,7 +104,13 @@ async function syncCommunity(c, bearer, eegs) {
     if (batch.preview?.skipped_meters) report.warnings.push(`${batch.file}: ${batch.preview.skipped_meters} meters unknown in eegabrechnung`);
     if (mode !== 'import') return;
 
-    requireWriteGate(cfg, rows, batch.preview);
+    // Freigabe-/Vorschaupruefung: blockierte Datei ueberspringen, die anderen weiter importieren.
+    // Unsichere Zustaende (pending, Uploadfehler) brechen weiterhin den ganzen Lauf ab.
+    try { requireWriteGate(cfg, rows, batch.preview); } catch (e) {
+      batch.blocked = e.message;
+      report.warnings.push(`${batch.file}: import blocked: ${e.message}`);
+      return;
+    }
     const digest = dataFingerprint(c.targetEegId, rows);
     const journal = fs.existsSync(journalFile) ? JSON.parse(fs.readFileSync(journalFile, 'utf8')) : {};
     if (journal[digest]?.status === 'done') { batch.import = { skipped: 'already imported', sha256: digest }; return; }
@@ -167,7 +190,7 @@ try {
   const list = await api(`${dest}/api/v1/eegs`, { headers: bearer });
   const eegs = Array.isArray(list) ? list : Array.isArray(list?.eegs) ? list.eegs : Array.isArray(list?.data) ? list.data : [];
   for (const c of cfg.communities) await syncCommunity(c, bearer, eegs);
-  const failed = report.communities.flatMap(c => c.batches).filter(b => b.error).length;
+  const failed = report.communities.flatMap(c => c.batches).filter(b => b.error || b.blocked).length;
   report.status = failed ? 'completed_with_errors' : 'ok';
   if (failed) exitCode = 2;
 } catch (e) {
@@ -178,6 +201,11 @@ try {
 } finally {
   report.finishedAt = new Date().toISOString();
   atomicJson(path.join(out, 'report.json'), report);
+  // Archiv fuer den Dauerbetrieb: die letzten 120 Berichte behalten.
+  const archive = path.join(out, 'reports');
+  fs.mkdirSync(archive, { recursive: true });
+  atomicJson(path.join(archive, `report-${report.createdAt.replace(/[:.]/g, '-')}.json`), report);
+  for (const old of fs.readdirSync(archive).filter(f => f.startsWith('report-')).sort().slice(0, -120)) fs.unlinkSync(path.join(archive, old));
 }
 const imported = report.communities.flatMap(c => c.batches).filter(b => b.import && !b.import.skipped).length;
 console.log(mode === 'import' ? `Import finished (${report.status}); ${imported} files imported` : `Preview finished (${report.status}); no data imported`);
