@@ -17,11 +17,19 @@ const clean = v => (v == null ? '' : String(v).trim().replace(/\s+/g, ' '));
 const same = (a, b) => clean(a).toLowerCase() === clean(b).toLowerCase();
 
 // Datum aus EEGFaktura (Millisekunden, ISO-Text oder TT.MM.JJJJ) -> 'YYYY-MM-DD' (Wiener Kalendertag).
+// Platzhalter wie 0001-01-01 (leer) oder 2999-12-31 (unbefristet) ergeben null.
 export function toDate(v) {
+  const d = parseAnyDate(v);
+  if (!d) return null;
+  const year = Number(d.slice(0, 4));
+  return /^\d{4}-\d{2}-\d{2}$/.test(d) && year >= 2000 && year <= 2100 ? d : null;
+}
+
+function parseAnyDate(v) {
   if (v === null || v === undefined || v === '') return null;
-  if (typeof v === 'number' || /^\d{9,}$/.test(String(v))) {
+  if (typeof v === 'number' || /^-?\d{9,}$/.test(String(v))) {
     let n = Number(v);
-    if (n < 1e11) n *= 1000;
+    if (Math.abs(n) < 1e11) n *= 1000;
     return viennaDate(n);
   }
   const s = String(v).trim();
@@ -29,6 +37,8 @@ export function toDate(v) {
   if (m) return s;
   m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})/);
   if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  m = s.match(/^(\d{4})-(\d{2})-(\d{2})T/);
+  if (m && (Number(m[1]) < 2000 || Number(m[1]) > 2100)) return `${m[1]}-${m[2]}-${m[3]}`;
   const t = Date.parse(s);
   return Number.isFinite(t) ? viennaDate(t) : null;
 }

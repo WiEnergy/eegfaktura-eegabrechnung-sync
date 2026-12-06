@@ -192,7 +192,10 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
   const journalFile = path.join(out, `${safe}-import-journal.json`);
   // "startDate": "auto" -> vollstaendige Erstuebertragung ab dem fruehesten Aktivierungsdatum.
   const startDate = cfg.startDate === 'auto' ? earliestDate(people) : cfg.startDate;
-  if (cfg.startDate === 'auto') entry.startDate = startDate;
+  if (cfg.startDate === 'auto') {
+    entry.startDate = startDate;
+    if (!startDate) report.warnings.push(`${c.tenant}: kein Aktivierungsdatum in EEGFaktura gefunden; startDate auto -> letzte ${cfg.days || 7} Tage`);
+  }
   const processFile = async (rows, file, batch) => {
     const missingResidual = rows.filter(r => r.direction === 'GENERATION' && r.residual === null).length;
     const missingQuality = rows.filter(r => !r.quality).length;

@@ -31,6 +31,12 @@ test('date formats', () => {
   assert.equal(toDate(1746144000000), '2025-05-02');   // 2025-05-02T00:00Z
   assert.equal(toDate('2025-05-01T22:00:00Z'), '2025-05-02'); // Mitternacht Wien
   assert.equal(toDate(null), null);
+  // Platzhalter aus EEGFaktura
+  assert.equal(toDate('0001-01-01T00:00:00Z'), null);
+  assert.equal(toDate('0001-01-01'), null);
+  assert.equal(toDate(-62135596800000), null);
+  assert.equal(toDate('2999-12-31'), null);
+  assert.equal(toDate('31.12.2999'), null);
 });
 
 test('former member without meters is created as INACTIVE, name format learned', () => {
@@ -115,6 +121,7 @@ test('name style variants', () => {
 
 test('earliest activation date for full initial transfer', () => {
   assert.equal(earliestDate([{ meters: [{ activeSince: '2026-01-05' }, { registeredSince: '2025-05-02' }] }, { meters: [] }]), '2025-05-02');
+  assert.equal(earliestDate([{ meters: [{ activeSince: '0001-01-01T00:00:00Z', registeredSince: '2025-06-01' }] }]), '2025-06-01');
 });
 
 test('member without active meter counts as INACTIVE, exit date = last deregistration', async () => {

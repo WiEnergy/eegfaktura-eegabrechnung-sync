@@ -1,5 +1,8 @@
 # Release Notes
 
+## 2.8.1 (Dezember 2026)
+- Platzhalterdaten aus EEGFaktura (0001-01-01, 2999-12-31) werden ignoriert; behebt "Invalid date 1-01-01" bei `startDate: auto`.
+
 ## 2.8.0 (Dezember 2026)
 - Neu: Teilnahmefaktoren aus EEGFaktura uebernehmen (`masterdata.factors`), mit Verlauf.
 - Neu: Abmeldedaten inaktiver Zaehlpunkte setzen (`masterdata.deregister`), Zaehlpunkt wird gelesen und
