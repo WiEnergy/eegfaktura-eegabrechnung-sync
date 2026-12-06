@@ -33,6 +33,30 @@ export function toDate(v) {
   return Number.isFinite(t) ? viennaDate(t) : null;
 }
 
+// Datumsfeld von eegabrechnung (als UTC-Mitternacht gespeichert) -> Kalendertag ohne Zeitzonenrechnung.
+export function targetDay(v) {
+  if (!v) return null;
+  const m = String(v).match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : toDate(v);
+}
+
+// Mitgliedsstatus in EEGFaktura ist nicht immer gepflegt: ohne aktiven Zaehlpunkt gilt das
+// Mitglied als ausgetreten (z. B. zusammengelegte oder ehemalige Mitglieder).
+export function effectiveStatus(p) {
+  const st = up(p.status);
+  if (st === 'INIT') return st;
+  const meters = p.meters || [];
+  if (!meters.length || meters.every(m => up(m.status) === 'INACTIVE')) return 'INACTIVE';
+  return st || 'ACTIVE';
+}
+
+// Austrittsdatum = letzte Abmeldung eines Zaehlpunkts, wenn alle abgemeldet sind.
+export function derivedExit(p) {
+  if (effectiveStatus(p) !== 'INACTIVE') return null;
+  const dates = (p.meters || []).map(m => toDate(m.inactiveSince)).filter(Boolean).sort();
+  return dates.at(-1) || null;
+}
+
 export const NAME_STYLES = {
   last_first: p => [clean(p.lastname), clean(p.firstname)],
   first_last: p => [clean(p.firstname), clean(p.lastname)],
@@ -94,14 +118,17 @@ function meterOwners(people) {
 
 export function memberPayload(p, nameStyle, statusMap) {
   const [name1, name2] = NAME_STYLES[nameStyle](p);
-  const titel = clean([p.titleBefore, p.titleAfter].filter(Boolean).join(' '));
+  // Rein numerische "Titel" (Datenfehler in EEGFaktura) nicht uebernehmen.
+  const titel = clean([p.titleBefore, p.titleAfter].filter(t => t && !/^\d+$/.test(String(t).trim())).join(' '));
   const payload = {
     mitglieds_nr: clean(p.participantNumber), name1, name2,
-    status: statusMap[up(p.status)] || 'ACTIVE', business_role: 'privat',
+    status: statusMap[effectiveStatus(p)] || 'ACTIVE', business_role: 'privat',
   };
   if (titel) payload.titel = titel;
   const since = toDate(p.participantSince);
   if (since) payload.beitritts_datum = since;
+  const exit = derivedExit(p);
+  if (exit) payload.austritts_datum = exit;
   return payload;
 }
 
@@ -145,7 +172,7 @@ export function planMasterdata(people, targetResponse) {
 
   const plan = {
     nameStyle: names, memberStatusMap: memberStatus.mapping, meterStatusMap: meterStatus.mapping,
-    createMembers: [], createMeters: [], pendingMeters: [], diffs: [], conflicts: [], historicAssignments: historic, blockers: [],
+    createMembers: [], createMeters: [], pendingMeters: [], fillEmpty: [], nameWarnings: [], diffs: [], conflicts: [], historicAssignments: historic, blockers: [],
   };
   if (!names.style && people.some(p => !byNumber.has(up(p.participantNumber))))
     plan.blockers.push(`Namensformat nicht eindeutig erkennbar (${Math.round(names.confidence * 100)} % von ${names.compared}); keine Mitglieder angelegt`);
@@ -165,6 +192,7 @@ export function planMasterdata(people, targetResponse) {
       if (!names.style) continue;
       const payload = memberPayload(p, names.style, memberStatus.mapping);
       if (!payload.name1) { plan.conflicts.push({ memberNo: number, reason: 'Kein Name vorhanden' }); continue; }
+      if (/\d/.test(payload.name1 + payload.name2)) plan.nameWarnings.push({ memberNo: number, name: [payload.name1, payload.name2], hint: 'Name enthaelt Ziffern (Notiz im Namensfeld?)' });
       plan.createMembers.push({ memberNo: number, payload });
     } else {
       const d = {};
@@ -172,10 +200,17 @@ export function planMasterdata(people, targetResponse) {
         const [n1, n2] = NAME_STYLES[names.style](p);
         if (!same(n1, target.name1) || !same(n2, target.name2 || '')) d.name = { eegfaktura: [n1, n2], eegabrechnung: [target.name1, target.name2] };
       }
-      const st = memberStatus.mapping[up(p.status)];
+      const st = memberStatus.mapping[effectiveStatus(p)];
       if (st && st !== up(target.status)) d.status = { eegfaktura: st, eegabrechnung: target.status };
-      const since = toDate(p.participantSince), tSince = toDate(target.beitritts_datum);
-      if (since && since !== tSince) d.beitritts_datum = { eegfaktura: since, eegabrechnung: tSince };
+      // Leere Felder in eegabrechnung werden (optional) befuellt, abweichende nur gemeldet.
+      const fill = {};
+      const since = toDate(p.participantSince), tSince = targetDay(target.beitritts_datum);
+      if (since && !tSince) fill.beitritts_datum = since;
+      else if (since && since !== tSince) d.beitritts_datum = { eegfaktura: since, eegabrechnung: tSince };
+      const exit = derivedExit(p), tExit = targetDay(target.austritts_datum);
+      if (exit && !tExit) fill.austritts_datum = exit;
+      else if (exit && exit !== tExit) d.austritts_datum = { eegfaktura: exit, eegabrechnung: tExit };
+      if (Object.keys(fill).length) plan.fillEmpty.push({ memberNo: number, targetId: target.id, fields: fill });
       if (Object.keys(d).length) plan.diffs.push({ memberNo: number, targetId: target.id, ...d });
     }
     for (const m of ownMeters) {
@@ -197,6 +232,7 @@ export function planMasterdata(people, targetResponse) {
   plan.summary = {
     sourceMembers: people.length, targetMembers: targets.length,
     createMembers: plan.createMembers.length, createMeters: plan.createMeters.length, pendingMeters: plan.pendingMeters.length,
+    fillEmpty: plan.fillEmpty.length, nameWarnings: plan.nameWarnings.length,
     diffs: plan.diffs.length, conflicts: plan.conflicts.length, historicAssignments: historic.length, blockers: plan.blockers.length,
   };
   return plan;
@@ -207,4 +243,30 @@ export function earliestDate(people) {
   const dates = [];
   for (const p of people) for (const m of p.meters || []) for (const v of [m.activeSince, m.registeredSince]) { const d = toDate(v); if (d) dates.push(d); }
   return dates.sort()[0] || null;
+}
+
+// PUT /members/{id} von eegabrechnung ersetzt E-Mail, IBAN, Adresse, UID, USt-Felder und Daten durch die
+// gesendeten Werte (eine geaenderte IBAN archiviert sogar das SEPA-Mandat). Deshalb: aktuellen Datensatz
+// (GET) unveraendert zurueckschicken und nur die leeren Felder ergaenzen. Titel, Telefon, Kontoinhaber,
+// Bankname, Tarif und Mandatsdatum werden weggelassen (= unveraendert).
+const REQUIRED_KEYS = ['id', 'mitglieds_nr', 'name1', 'name2', 'email', 'iban', 'strasse', 'plz', 'ort', 'status', 'business_role'];
+
+export function buildMemberUpdate(current, fields) {
+  const missing = REQUIRED_KEYS.filter(k => !(k in (current || {})));
+  if (missing.length) throw Error(`Mitglied unvollstaendig gelesen (${missing.join(', ')}); kein Update`);
+  for (const k of Object.keys(fields)) {
+    if (!['beitritts_datum', 'austritts_datum'].includes(k)) throw Error(`Feld ${k} darf nicht nachgetragen werden`);
+    if (targetDay(current[k])) throw Error(`${k} ist bereits gesetzt; kein Update`);
+  }
+  const body = {
+    mitglieds_nr: current.mitglieds_nr, kundenkonto: current.kundenkonto || '',
+    name1: current.name1, name2: current.name2 ?? '', email: current.email ?? '', iban: current.iban ?? '',
+    strasse: current.strasse ?? '', plz: current.plz ?? '', ort: current.ort ?? '',
+    business_role: current.business_role, uid_nummer: current.uid_nummer ?? '',
+    use_vat: current.use_vat ?? null, vat_pct: current.vat_pct ?? null,
+    status: current.status,
+    beitritts_datum: targetDay(current.beitritts_datum) || '',
+    austritts_datum: targetDay(current.austritts_datum) || '',
+  };
+  return { ...body, ...fields };
 }

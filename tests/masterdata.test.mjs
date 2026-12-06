@@ -114,3 +114,51 @@ test('name style variants', () => {
 test('earliest activation date for full initial transfer', () => {
   assert.equal(earliestDate([{ meters: [{ activeSince: '2026-01-05' }, { registeredSince: '2025-05-02' }] }, { meters: [] }]), '2025-05-02');
 });
+
+test('member without active meter counts as INACTIVE, exit date = last deregistration', async () => {
+  const { effectiveStatus, derivedExit } = await import('../masterdata.mjs');
+  const p = src('M5', 'X', 'Y', 'ACTIVE', [meter(5, 'INACTIVE', { inactiveSince: '2026-10-10' }), meter(6, 'INACTIVE', { inactiveSince: '2026-10-16' })]);
+  assert.equal(effectiveStatus(p), 'INACTIVE');
+  assert.equal(derivedExit(p), '2026-10-16');
+  assert.equal(effectiveStatus(src('M6', 'X', 'Y', 'ACTIVE', [])), 'INACTIVE');
+  assert.equal(effectiveStatus(src('M7', 'X', 'Y', 'ACTIVE', [meter(7)])), 'ACTIVE');
+});
+
+test('ex-member marked ACTIVE in EEGFaktura but without meters is created INACTIVE; numeric title dropped; digits in name flagged', () => {
+  const { people, targets } = base();
+  people[4] = src('M9', 'Reinhold', 'Sulzer-Zusammengelegt mit W21SAL0003', 'ACTIVE', [], { titleBefore: '70' });
+  const plan = planMasterdata(people, targets);
+  assert.equal(plan.createMembers[0].payload.status, 'INACTIVE');
+  assert.equal(plan.createMembers[0].payload.titel, undefined);
+  assert.equal(plan.nameWarnings.length, 1);
+});
+
+test('empty dates in eegabrechnung go to fillEmpty, differing ones to diffs', () => {
+  const { people, targets } = base();
+  targets[0].beitritts_datum = null;
+  targets[1].beitritts_datum = '2024-01-01T00:00:00Z';
+  people[2].meters = [meter(3, 'INACTIVE', { inactiveSince: '2026-10-10' })];
+  const plan = planMasterdata(people, targets);
+  const fill = Object.fromEntries(plan.fillEmpty.map(f => [f.memberNo, f.fields]));
+  assert.deepEqual(fill.M1, { beitritts_datum: '2025-05-02' });
+  assert.deepEqual(fill.M3, { austritts_datum: '2026-10-10' });
+  assert.ok(plan.diffs.some(d => d.memberNo === 'M2' && d.beitritts_datum));
+});
+
+test('member update sends current values back unchanged, only fills empty dates', async () => {
+  const { buildMemberUpdate } = await import('../masterdata.mjs');
+  const current = {
+    id: 'u1', mitglieds_nr: 'M1', kundenkonto: 'K1', name1: 'Anna', name2: 'Huber', email: 'a@b.at', iban: 'AT611904300234573201',
+    strasse: 'Weg 1', plz: '8020', ort: 'Graz', business_role: 'privat', uid_nummer: '', use_vat: null, vat_pct: null,
+    status: 'ACTIVE', beitritts_datum: null, austritts_datum: null, titel: 'Dr.', tariff_schedule_id: 'x',
+  };
+  const body = buildMemberUpdate(current, { beitritts_datum: '2025-05-02' });
+  assert.equal(body.iban, current.iban);
+  assert.equal(body.email, current.email);
+  assert.equal(body.beitritts_datum, '2025-05-02');
+  assert.equal(body.austritts_datum, '');
+  assert.ok(!('titel' in body) && !('tariff_schedule_id' in body) && !('sepa_mandat_datum' in body));
+  assert.throws(() => buildMemberUpdate({ ...current, beitritts_datum: '2024-01-01T00:00:00Z' }, { beitritts_datum: '2025-05-02' }), /bereits gesetzt/);
+  assert.throws(() => buildMemberUpdate({ id: 'u1' }, { beitritts_datum: '2025-05-02' }), /unvollstaendig/);
+  assert.throws(() => buildMemberUpdate(current, { email: 'x' }), /darf nicht/);
+});

@@ -35,7 +35,8 @@
   },
   "masterdata": {
     "enabled": true,
-    "create": false
+    "create": false,
+    "fillEmpty": false
   },
   "write": {
     "verifiedQualityMapping": false,

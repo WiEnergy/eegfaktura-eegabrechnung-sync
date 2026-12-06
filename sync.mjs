@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
 import { requireWriteGate, atomicJson } from './safety.mjs';
-import { planMasterdata, earliestDate } from './masterdata.mjs';
+import { planMasterdata, earliestDate, buildMemberUpdate } from './masterdata.mjs';
 import { api, eegfakturaAuth } from './http.mjs';
 import { peopleOf, meterMap, normRaw, mapReading, matrix, reconcile, dayWindows, toMillis, dataFingerprint, splitByTimestamps } from './lib.mjs';
 
@@ -124,6 +124,22 @@ async function syncCommunity(c, bearer, eegs) {
         }
         entry.masterdata.created = created;
         if (created.failed.length) report.warnings.push(`${c.tenant}: ${created.failed.length} Stammdaten konnten nicht angelegt werden`);
+      }
+      // Leere Beitritts-/Austrittsdaten in eegabrechnung aus EEGFaktura befuellen (optional).
+      if (mode === 'import' && cfg.masterdata?.fillEmpty === true && plan.fillEmpty.length) {
+        if (process.env.SYNC_WRITE_CONFIRM !== 'YES') throw Error('SYNC_WRITE_CONFIRM must be YES');
+        if (cfg.write?.verifiedMasterdataPlan !== true) throw Error('write.verifiedMasterdataPlan not set; check masterdata-plan.json first');
+        const filled = { members: 0, failed: [] };
+        for (const f of plan.fillEmpty) {
+          try {
+            const current = await api(`${eegPath}/members/${encodeURIComponent(f.targetId)}`, { headers: bearer });
+            const body = buildMemberUpdate(current, f.fields);
+            await api(`${eegPath}/members/${encodeURIComponent(f.targetId)}`, { method: 'PUT', headers: { ...bearer, 'Content-Type': 'application/json' }, body: JSON.stringify(body), retry: false });
+            filled.members++;
+          } catch (e) { filled.failed.push({ memberNo: f.memberNo, error: e.message }); }
+        }
+        entry.masterdata.filled = filled;
+        if (filled.failed.length) report.warnings.push(`${c.tenant}: ${filled.failed.length} Mitglieder konnten nicht ergaenzt werden`);
       }
     } catch (e) {
       entry.masterdataError = e.message;

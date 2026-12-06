@@ -1,5 +1,12 @@
 # Release Notes
 
+## 2.7.0 (Dezember 2026)
+- Mitgliedsstatus aus den Zaehlpunkten abgeleitet (kein aktiver Zaehlpunkt = INACTIVE), Austrittsdatum
+  = letzte Abmeldung.
+- Neu: `masterdata.fillEmpty` traegt fehlende Beitritts-/Austrittsdaten nach (liest das Mitglied und
+  schreibt alle bestehenden Werte unveraendert zurueck).
+- Rein numerische Titel werden nicht uebernommen; Namen mit Ziffern werden im Plan markiert.
+
 ## 2.6.0 (Dezember 2026)
 - Neu: Stammdaten-Uebernahme. Fehlende Mitglieder (auch ehemalige ohne Zaehlpunkt) und Zaehlpunkte
   werden angelegt; Abweichungen und Konflikte nur gemeldet. Plan in `<TENANT>-masterdata-plan.json`.

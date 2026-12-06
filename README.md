@@ -1,6 +1,6 @@
 **WICHTIG: NICHT PRODUKTIONSFREIGEGEBEN. Siehe PRODUCTION-READINESS.md.**
 
-# EEGFaktura -> eegabrechnung Sync v2.6.0
+# EEGFaktura -> eegabrechnung Sync v2.7.0
 
 Liest Stammdaten und Viertelstundenwerte aus EEGFaktura, erzeugt daraus EDA-kompatible
 Energiedaten-XLSX fuer eegabrechnung, ruft die Import-Vorschau auf und gleicht Mitglieder
@@ -56,6 +56,11 @@ Docker-Netz `app_default` und API-Host `app-eegabrechnung-api-1:8080` entspreche
 Bei jedem Lauf wird ein Plan erstellt (`output/<TENANT>-masterdata-plan.json`):
 - **Anlegen**, was in eegabrechnung fehlt: Mitglieder (auch ehemalige, Status `INACTIVE`, ohne
   Zaehlpunkt) und Zaehlpunkte. Zaehlpunkte im EEGFaktura-Status `INIT` erst, wenn sie aktiv sind.
+- **Leere Felder befuellen** (`fillEmpty`, optional mit `masterdata.fillEmpty: true`): fehlendes
+  Beitrittsdatum und, wenn alle Zaehlpunkte abgemeldet sind, das Austrittsdatum (= letzte Abmeldung).
+  Das Mitglied wird dafuer gelesen und mit allen bestehenden Werten zurueckgeschrieben; nur das leere
+  Datum kommt dazu (sonst wuerde die Verwaltungs-API E-Mail, IBAN und Adresse ueberschreiben).
+- Mitglieder ohne aktiven Zaehlpunkt gelten als `INACTIVE`, auch wenn EEGFaktura `ACTIVE` meldet.
 - **Nur melden** (`diffs`): Abweichungen bei bestehenden Mitgliedern/Zaehlpunkten (Name, Status,
   Beitrittsdatum, Teilnahmefaktor, Abmeldung). Nichts wird geaendert oder geloescht.
 - **Konflikte**: Zaehlpunkt in eegabrechnung bei einem anderen Mitglied (z. B. Mieterwechsel) -> manuell.
