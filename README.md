@@ -1,6 +1,6 @@
 **WICHTIG: NICHT PRODUKTIONSFREIGEGEBEN. Siehe PRODUCTION-READINESS.md.**
 
-# EEGFaktura -> eegabrechnung Sync v2.3.1
+# EEGFaktura -> eegabrechnung Sync v2.3.2
 
 Liest Stammdaten und Viertelstundenwerte aus EEGFaktura, erzeugt daraus EDA-kompatible
 Energiedaten-XLSX fuer eegabrechnung, ruft die Import-Vorschau auf und gleicht Mitglieder

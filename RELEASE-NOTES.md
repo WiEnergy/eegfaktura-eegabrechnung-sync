@@ -1,5 +1,9 @@
 # Release Notes
 
+## 2.3.2 (Dezember 2026)
+- `compare.mjs` zeigt qov-Haeufigkeiten und Muster je Zaehlpunkt gegen das Summary.
+- `config.example.json`: Restueberschuss der Erzeuger in value[1] (per compare.mjs nachgewiesen).
+
 ## 2.3.1 (Dezember 2026)
 - `compare.mjs` wertet auch EEGFaktura-Energy-Reports aus: Report-Layout, Gemeinschaftsueberschuss als
   Restueberschuss, zusammengezaehlte Oktober-Stunde wird ausgeklammert, qov gegen Summary-Zaehlungen.

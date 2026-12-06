@@ -271,6 +271,7 @@ function qualityFromSummary(eda, raw, directions, summary, groups, mode, shift) 
   const first = eda.times[0][mode] + shift * MINUTE;
   const last = eda.times[eda.times.length - 1][mode] + shift * MINUTE;
   const pairs = {}; // "qov|Lx" -> { equal, meters }
+  const qovTotals = {}, perMeter = [];
   let meters = 0;
   for (const [meter, counts] of summary) {
     const series = raw.get(meter);
@@ -286,6 +287,8 @@ function qualityFromSummary(eda, raw, directions, summary, groups, mode, shift) 
     }
     if (!intervals) continue;
     meters++;
+    for (const [k, n] of Object.entries(qov)) qovTotals[k] = (qovTotals[k] || 0) + n;
+    perMeter.push({ meter, intervals, qov, summary: counts });
     const levels = { ...counts };
     // Annahme: nicht gelistete Normalstufe L1 = Rest der Intervalle.
     if (!('L1' in levels)) levels.L1 = intervals - Object.values(counts).reduce((a, b) => a + b, 0);
@@ -308,5 +311,5 @@ function qualityFromSummary(eda, raw, directions, summary, groups, mode, shift) 
     const ls = byQov[q] || [];
     if (ls.length === 1 && q !== '(leer)') mapping[q] = ls[0]; else unclear.push(q);
   }
-  return { meters, mapping, unclear, pairs };
+  return { meters, mapping, unclear, pairs, qovTotals, perMeter };
 }

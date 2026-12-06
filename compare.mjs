@@ -89,6 +89,12 @@ if (result.summaryQuality) {
   const q = result.summaryQuality;
   console.log(`\nqov gegen Summary-Zaehlungen (${q.meters} Zaehlpunkte, Anteil mit exakt gleicher Anzahl):`);
   for (const [key, p] of Object.entries(q.pairs).sort()) if (p.equal) console.log(`  qov ${key.replace('|', ' = ')}: ${pct(p.equal / q.meters)}`);
+  console.log('  qov-Haeufigkeit gesamt (Gesamtkanal):', JSON.stringify(q.qovTotals));
+  const sumOf = o => JSON.stringify(Object.fromEntries(Object.entries(o).filter(([, v]) => v)));
+  const patterns = {};
+  for (const m of q.perMeter) { const k = `qov ${sumOf(m.qov)}  Summary ${sumOf(m.summary)}  Intervalle ${m.intervals}`; patterns[k] = (patterns[k] || 0) + 1; }
+  console.log('  Muster je Zaehlpunkt (Anzahl Zaehlpunkte):');
+  for (const [k, n] of Object.entries(patterns).sort((a, b) => b[1] - a[1]).slice(0, 12)) console.log(`   ${String(n).padStart(3)} x ${k}`);
 }
 if (!Object.keys(result.qualityTable).length && !result.summaryQuality) console.log('\nKeine Qualitaetsangaben in der Datei.');
 console.log('\nVorschlag fuer config.json "mapping":');
