@@ -229,6 +229,17 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
   } catch (e) { report.warnings.push(`${c.tenant}: Zaehlpunkte in eegabrechnung nicht lesbar (${e.message}); keine Vorfilterung`); }
   const unknownTotal = {};
 
+  // Fehlt die Energierichtung in EEGFaktura (Datenfehler dort), die aus eegabrechnung verwenden.
+  const noDirection = {};
+  for (const [id, m] of meta) {
+    if (['CONSUMPTION', 'GENERATION'].includes(m.direction)) continue;
+    const tdir = String(targetMeters.get(id)?.direction || targetMeters.get(id)?.energierichtung || '').toUpperCase();
+    if (['CONSUMPTION', 'GENERATION'].includes(tdir)) {
+      m.direction = tdir;
+      report.warnings.push(`${c.tenant}: ${id} ohne Energierichtung in EEGFaktura; ${tdir} aus eegabrechnung verwendet`);
+    }
+  }
+
   // Zeitstempelformat: per Probe-Vorschau ermitteln, wie eegabrechnung Zeiten ohne Zone liest.
   let tsFormat = null, tsFormatError = null;
   const wanted = cfg.xlsxTimestamps || 'auto';
@@ -326,6 +337,10 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
               b.count++;
               continue;
             }
+            if (!['CONSUMPTION', 'GENERATION'].includes(meta.get(meter.meter).direction)) {
+              noDirection[meter.meter] = (noDirection[meter.meter] || 0) + 1;
+              continue; // ohne Richtung nicht abbildbar; nicht die ganze Gemeinschaft abbrechen
+            }
             const row = mapReading(meter.meter, d, meta.get(meter.meter), cfg.mapping);
             if (row) rows.push(row);
             else {
@@ -358,6 +373,10 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
   if (Object.keys(unknownTotal).length)
     report.warnings.push(`${c.tenant}: Messwerte von ${Object.keys(unknownTotal).length} Zaehlpunkten nicht uebertragen, da in eegabrechnung unbekannt: ${Object.entries(unknownTotal).map(([m, n]) => `${m} (${n})`).join(', ')}`);
   entry.unknownMeters = unknownTotal;
+  if (Object.keys(noDirection).length) {
+    entry.metersWithoutDirection = noDirection;
+    report.warnings.push(`${c.tenant}: Messwerte ohne Energierichtung (weder EEGFaktura noch eegabrechnung) nicht uebertragen: ${Object.entries(noDirection).map(([m, n]) => `${m} (${n})`).join(', ')}`);
+  }
   if (Object.keys(beforeReg).length) {
     entry.readingsBeforeRegistration = beforeReg;
     report.warnings.push(`${c.tenant}: Messwerte vor dem Registrierungsdatum in eegabrechnung nicht uebertragen: ${Object.entries(beforeReg).map(([m, b]) => `${m} (Daten ab ${b.firstReading}, registriert_seit ${b.registriert_seit}, ${b.count} Werte)`).join(', ')}`);

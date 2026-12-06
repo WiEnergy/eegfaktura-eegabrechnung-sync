@@ -1,5 +1,10 @@
 # Release Notes
 
+## 2.11.1 (Dezember 2026)
+- Fehlt die Energierichtung eines Zaehlpunkts in EEGFaktura, wird die aus eegabrechnung verwendet.
+  Ist sie nirgends bekannt, werden nur seine Werte uebersprungen und gemeldet; bisher brach die ganze
+  Gemeinschaft mit "Unknown direction" ab.
+
 ## 2.11.0 (Dezember 2026)
 - Neue Zaehlpunkte: `registriert_seit` = fruehestes von `activeSince`/`registeredSince` (bisher
   `registeredSince` bevorzugt -> fruehe Werte wurden abgewiesen und haben Dateien gesperrt).
