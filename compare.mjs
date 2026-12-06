@@ -9,6 +9,7 @@ import ExcelJS from 'exceljs';
 import { api, eegfakturaAuth } from './http.mjs';
 import { peopleOf, meterMap, normRaw, toMillis } from './lib.mjs';
 import { parseEda, parseSummary, analyze, SHIFTS } from './compare-lib.mjs';
+import { resolveTargetEeg } from './masterdata.mjs';
 
 const [file, tenantArg] = process.argv.slice(2);
 if (!file) throw Error('Aufruf: node compare.mjs <eda-export.xlsx> [TENANT]');
@@ -18,6 +19,17 @@ if (!community) throw Error(`Gemeinschaft ${tenantArg} nicht in config.json`);
 const base = (cfg.sourceBase || 'https://eegfaktura.at').replace(/\/$/, '');
 const out = cfg.outputDir || '/app/output';
 const auth = eegfakturaAuth();
+
+// Gemeinschafts-ID (ecId) wie im Sync aus eegabrechnung ermitteln, wenn sie nicht konfiguriert ist.
+if (!community.ecId && process.env.EEGABRECHNUNG_EMAIL) {
+  try {
+    const dest = (cfg.targetBase || 'http://app-eegabrechnung-api-1:8080').replace(/\/$/, '');
+    const login = await api(`${dest}/api/v1/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, retry: false,
+      body: JSON.stringify({ email: process.env.EEGABRECHNUNG_EMAIL, password: process.env.EEGABRECHNUNG_PASSWORD }) });
+    const list = await api(`${dest}/api/v1/eegs`, { headers: { Authorization: `Bearer ${login.token}` } });
+    community.ecId = resolveTargetEeg(community, Array.isArray(list) ? list : list?.eegs || list?.data || []).ecId;
+  } catch (e) { console.log(`Hinweis: Gemeinschafts-ID nicht ermittelt (${e.message}); verwende ${community.tenant}`); }
+}
 
 // EDA-Datei lesen: kombiniertes Blatt "Energiedaten" bevorzugt.
 const wb = new ExcelJS.Workbook();

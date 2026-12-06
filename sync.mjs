@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
 import { requireWriteGate, atomicJson } from './safety.mjs';
-import { planMasterdata, earliestDate, buildMemberUpdate } from './masterdata.mjs';
+import { planMasterdata, earliestDate, buildMemberUpdate, planFactorChange, buildMeterDeregistration, resolveTargetEeg } from './masterdata.mjs';
+import { viennaDate } from './lib.mjs';
 import { api, eegfakturaAuth } from './http.mjs';
 import { peopleOf, meterMap, normRaw, mapReading, matrix, reconcile, dayWindows, toMillis, dataFingerprint, splitByTimestamps } from './lib.mjs';
 
@@ -68,16 +69,18 @@ if (cfg.mapping?.generation?.residual == null) report.warnings.push('Generation 
 if (!Object.keys(cfg.mapping?.quality?.qovToLevel || {}).length) report.warnings.push('QOV quality mapping empty: eegabrechnung stores L0');
 if (!(mode === 'import' && cfg.masterdata?.create === true)) report.warnings.push('Stammdaten: nur Plan, nichts angelegt (masterdata.create / mode import)');
 
-async function syncCommunity(c, bearer, eegs) {
-  if (!c.tenant || !c.targetEegId) throw Error('Missing tenant/targetEegId');
-  if (!eegs.some(e => String(e.id) === String(c.targetEegId))) throw Error('Target EEG not found: ' + c.targetEegId);
+async function syncCommunity(cfgCommunity, bearer, eegs) {
+  if (!cfgCommunity.tenant) throw Error('Missing tenant');
+  // Ziel-EEG und Gemeinschafts-ID automatisch ueber die gemeinschaft_id in eegabrechnung finden.
+  const target = resolveTargetEeg(cfgCommunity, eegs);
+  const c = { ...cfgCommunity, targetEegId: String(target.eeg.id), ecId: target.ecId };
   const safe = c.tenant.replace(/[^A-Za-z0-9_-]/g, '_');
   const eegPath = `${dest}/api/v1/eegs/${encodeURIComponent(c.targetEegId)}`;
 
   const master = await api(`${base}/api/master/masterdata`, { headers: auth(c.tenant) });
   const people = peopleOf(master), meta = meterMap(people), meters = [...meta.keys()];
   fs.writeFileSync(path.join(out, `${safe}-master.json`), JSON.stringify(master, null, 2), { mode: 0o600 });
-  const entry = { tenant: c.tenant, targetEegId: c.targetEegId, participants: people.length, meters: meters.length, batches: [] };
+  const entry = { tenant: c.tenant, targetEegId: c.targetEegId, targetEegName: target.eeg.name, resolvedBy: target.how, ecId: c.ecId, participants: people.length, meters: meters.length, batches: [] };
   report.communities.push(entry);
 
   try {
@@ -118,8 +121,10 @@ async function syncCommunity(c, bearer, eegs) {
           const memberId = cmp.targetMemberId || newIds.get(cmp.memberNo);
           if (!memberId) { created.failed.push({ memberNo: cmp.memberNo, meter: cmp.payload.zaehlpunkt, error: 'Mitglied nicht angelegt' }); continue; }
           try {
-            await api(`${eegPath}/members/${encodeURIComponent(memberId)}/meter-points`, { method: 'POST', headers: { ...bearer, 'Content-Type': 'application/json' }, body: JSON.stringify(cmp.payload), retry: false });
+            const mp = await api(`${eegPath}/members/${encodeURIComponent(memberId)}/meter-points`, { method: 'POST', headers: { ...bearer, 'Content-Type': 'application/json' }, body: JSON.stringify(cmp.payload), retry: false });
             created.meters++;
+            const pf = Number(cmp.partFact);
+            if (mp?.id && Number.isFinite(pf) && pf >= 1 && pf < 100) plan.setFactors.push({ memberNo: cmp.memberNo, meter: cmp.payload.zaehlpunkt, meterPointId: mp.id, factor: pf, previous: null });
           } catch (e) { created.failed.push({ memberNo: cmp.memberNo, meter: cmp.payload.zaehlpunkt, error: e.message }); }
         }
         entry.masterdata.created = created;
@@ -140,6 +145,43 @@ async function syncCommunity(c, bearer, eegs) {
         }
         entry.masterdata.filled = filled;
         if (filled.failed.length) report.warnings.push(`${c.tenant}: ${filled.failed.length} Mitglieder konnten nicht ergaenzt werden`);
+      }
+      const json = { ...bearer, 'Content-Type': 'application/json' };
+      const writeAllowed = () => {
+        if (process.env.SYNC_WRITE_CONFIRM !== 'YES') throw Error('SYNC_WRITE_CONFIRM must be YES');
+        if (cfg.write?.verifiedMasterdataPlan !== true) throw Error('write.verifiedMasterdataPlan not set; check masterdata-plan.json first');
+      };
+      // Zaehlpunkte abmelden, die in EEGFaktura inaktiv sind (nur ohne eigene EDA-Anbindung sinnvoll).
+      if (mode === 'import' && cfg.masterdata?.deregister === true && plan.deregister.length) {
+        writeAllowed();
+        const done = { meters: 0, failed: [] };
+        for (const dr of plan.deregister) {
+          try {
+            const current = await api(`${eegPath}/meter-points/${encodeURIComponent(dr.meterPointId)}`, { headers: bearer });
+            const body = buildMeterDeregistration(current, dr.date);
+            await api(`${eegPath}/meter-points/${encodeURIComponent(dr.meterPointId)}`, { method: 'PUT', headers: json, body: JSON.stringify(body), retry: false });
+            done.meters++;
+          } catch (e) { done.failed.push({ meter: dr.meter, error: e.message }); }
+        }
+        entry.masterdata.deregistered = done;
+        if (done.failed.length) report.warnings.push(`${c.tenant}: ${done.failed.length} Zaehlpunkte konnten nicht abgemeldet werden`);
+      }
+      // Teilnahmefaktoren aus EEGFaktura uebernehmen (Verlauf bleibt erhalten).
+      if (mode === 'import' && cfg.masterdata?.factors === true && plan.setFactors.length) {
+        writeAllowed();
+        const done = { meters: 0, failed: [] };
+        const parts = await api(`${eegPath}/participations`, { headers: bearer });
+        const list = Array.isArray(parts) ? parts : Array.isArray(parts?.data) ? parts.data : [];
+        const today = viennaDate(Date.now());
+        for (const f of plan.setFactors) {
+          try {
+            for (const op of planFactorChange(list, f.meterPointId, f.factor, today))
+              await api(`${eegPath}${op.path}`, { method: op.method, headers: json, body: JSON.stringify(op.body), retry: false });
+            done.meters++;
+          } catch (e) { done.failed.push({ meter: f.meter, error: e.message }); }
+        }
+        entry.masterdata.factorsSet = done;
+        if (done.failed.length) report.warnings.push(`${c.tenant}: ${done.failed.length} Teilnahmefaktoren konnten nicht gesetzt werden`);
       }
     } catch (e) {
       entry.masterdataError = e.message;
@@ -249,8 +291,16 @@ try {
   const bearer = { Authorization: `Bearer ${login.token}` };
   const list = await api(`${dest}/api/v1/eegs`, { headers: bearer });
   const eegs = Array.isArray(list) ? list : Array.isArray(list?.eegs) ? list.eegs : Array.isArray(list?.data) ? list.data : [];
-  for (const c of cfg.communities) await syncCommunity(c, bearer, eegs);
-  const failed = report.communities.flatMap(c => c.batches).filter(b => b.error || b.blocked).length;
+  // Jede Gemeinschaft fuer sich: ein Fehler bei einer haelt die anderen nicht auf.
+  for (const c of cfg.communities) {
+    try { await syncCommunity(c, bearer, eegs); } catch (e) {
+      const existing = report.communities.find(x => x.tenant === c.tenant);
+      if (existing) existing.error = e.message; else report.communities.push({ tenant: c.tenant, error: e.message, batches: [] });
+      report.warnings.push(`${c.tenant}: ${e.message}`);
+      console.error(`${c.tenant}: ${e.message}`);
+    }
+  }
+  const failed = report.communities.flatMap(c => c.batches).filter(b => b.error || b.blocked).length + report.communities.filter(c => c.error).length;
   report.status = failed ? 'completed_with_errors' : 'ok';
   if (failed) exitCode = 2;
 } catch (e) {

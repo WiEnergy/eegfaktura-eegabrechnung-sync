@@ -1,6 +1,6 @@
 **WICHTIG: NICHT PRODUKTIONSFREIGEGEBEN. Siehe PRODUCTION-READINESS.md.**
 
-# EEGFaktura -> eegabrechnung Sync v2.7.0
+# EEGFaktura -> eegabrechnung Sync v2.8.0
 
 Liest Stammdaten und Viertelstundenwerte aus EEGFaktura, erzeugt daraus EDA-kompatible
 Energiedaten-XLSX fuer eegabrechnung, ruft die Import-Vorschau auf und gleicht Mitglieder
@@ -21,6 +21,13 @@ lesend ab. Ein Schreibimport ist vorhanden, aber hinter mehreren Freigaben gespe
 - Zeitstempel als UTC-Wandzeit. eegabrechnung parst XLSX-Zeiten ohne Zone als UTC und speichert
   EDA-XML-Messwerte ebenfalls als UTC-Zeitpunkte -> konsistent, keine Sommerzeit-Mehrdeutigkeit.
 - `report.json` wird auch bei Abbruch geschrieben (`status`: `ok`, `completed_with_errors`, `failed`).
+
+## Mehrere Gemeinschaften
+Je Gemeinschaft genuegt die RC-Nummer: `"communities": [{ "tenant": "RC104940" }, { "tenant": "RC100001" }]`.
+Die Ziel-EEG in eegabrechnung wird ueber deren Gemeinschafts-ID gefunden (sie enthaelt die RC-Nummer),
+die Gemeinschafts-ID fuer EEGFaktura (`ecId`) ebenso. `targetEegId`/`ecId` koennen weiterhin fest
+eingetragen werden. Die EEG muss in eegabrechnung mit ihrer Gemeinschafts-ID angelegt sein; sonst
+nennt der Bericht alle vorhandenen EEGs. Ein Fehler bei einer Gemeinschaft haelt die anderen nicht auf.
 
 ## Konfiguration (`config.json`, Vorlage `config.example.json`)
 | Feld | Bedeutung |
@@ -60,6 +67,10 @@ Bei jedem Lauf wird ein Plan erstellt (`output/<TENANT>-masterdata-plan.json`):
   Beitrittsdatum und, wenn alle Zaehlpunkte abgemeldet sind, das Austrittsdatum (= letzte Abmeldung).
   Das Mitglied wird dafuer gelesen und mit allen bestehenden Werten zurueckgeschrieben; nur das leere
   Datum kommt dazu (sonst wuerde die Verwaltungs-API E-Mail, IBAN und Adresse ueberschreiben).
+- **Teilnahmefaktoren** (`masterdata.factors: true`): aktueller Faktor aus EEGFaktura. Der offene Eintrag
+  in eegabrechnung wird mit dem Vortag beendet, der neue gilt ab heute (Verlauf bleibt erhalten).
+- **Abmeldungen** (`masterdata.deregister: true`): in EEGFaktura inaktive Zaehlpunkte bekommen das
+  Abmeldedatum (`inactiveSince`). Nur ohne eigene EDA-Anbindung in eegabrechnung verwenden.
 - Mitglieder ohne aktiven Zaehlpunkt gelten als `INACTIVE`, auch wenn EEGFaktura `ACTIVE` meldet.
 - **Nur melden** (`diffs`): Abweichungen bei bestehenden Mitgliedern/Zaehlpunkten (Name, Status,
   Beitrittsdatum, Teilnahmefaktor, Abmeldung). Nichts wird geaendert oder geloescht.

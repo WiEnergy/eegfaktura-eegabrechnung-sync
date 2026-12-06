@@ -172,7 +172,7 @@ export function planMasterdata(people, targetResponse) {
 
   const plan = {
     nameStyle: names, memberStatusMap: memberStatus.mapping, meterStatusMap: meterStatus.mapping,
-    createMembers: [], createMeters: [], pendingMeters: [], fillEmpty: [], nameWarnings: [], diffs: [], conflicts: [], historicAssignments: historic, blockers: [],
+    createMembers: [], createMeters: [], pendingMeters: [], fillEmpty: [], setFactors: [], deregister: [], nameWarnings: [], diffs: [], conflicts: [], historicAssignments: historic, blockers: [],
   };
   if (!names.style && people.some(p => !byNumber.has(up(p.participantNumber))))
     plan.blockers.push(`Namensformat nicht eindeutig erkennbar (${Math.round(names.confidence * 100)} % von ${names.compared}); keine Mitglieder angelegt`);
@@ -222,17 +222,26 @@ export function planMasterdata(people, targetResponse) {
       const d = {};
       const tDir = up(home.mp.direction || home.mp.energierichtung);
       if (tDir && up(m.direction) !== tDir) d.direction = { eegfaktura: up(m.direction), eegabrechnung: tDir };
+      // Teilnahmefaktor: EEGFaktura fuehrend -> uebertragen (eegabrechnung erlaubt 1-100 %).
       const pf = Number(m.partFact), tpf = Number(home.mp.participation_factor);
-      if (Number.isFinite(pf) && Number.isFinite(tpf) && tpf > 0 && Math.abs(pf - tpf) > 1e-6) d.participation_factor = { eegfaktura: pf, eegabrechnung: tpf };
-      if (up(m.status) === 'INACTIVE' && !home.mp.abgemeldet_am) d.abgemeldet = { eegfaktura: toDate(m.inactiveSince) || 'INACTIVE', eegabrechnung: null };
-      if (up(m.status) === 'ACTIVE' && home.mp.abgemeldet_am) d.abgemeldet = { eegfaktura: null, eegabrechnung: toDate(home.mp.abgemeldet_am) };
+      if (Number.isFinite(pf) && Number.isFinite(tpf) && Math.abs(pf - tpf) > 1e-6 && !home.mp.abgemeldet_am && up(m.status) !== 'INACTIVE') {
+        if (pf >= 1 && pf <= 100) plan.setFactors.push({ memberNo: number, meter: id, meterPointId: home.mp.id, factor: pf, previous: tpf });
+        else d.participation_factor = { eegfaktura: pf, eegabrechnung: tpf, hint: 'ausserhalb 1-100 %' };
+      }
+      // Abmeldung: in EEGFaktura inaktiv mit Datum, in eegabrechnung noch offen -> abmelden.
+      const off = toDate(m.inactiveSince);
+      if (up(m.status) === 'INACTIVE' && !home.mp.abgemeldet_am) {
+        if (off) plan.deregister.push({ memberNo: number, meter: id, meterPointId: home.mp.id, date: off });
+        else d.abgemeldet = { eegfaktura: 'INACTIVE ohne Datum', eegabrechnung: null };
+      }
+      if (up(m.status) === 'ACTIVE' && home.mp.abgemeldet_am) d.abgemeldet = { eegfaktura: null, eegabrechnung: targetDay(home.mp.abgemeldet_am) };
       if (Object.keys(d).length) plan.diffs.push({ memberNo: number, meter: id, ...d });
     }
   }
   plan.summary = {
     sourceMembers: people.length, targetMembers: targets.length,
     createMembers: plan.createMembers.length, createMeters: plan.createMeters.length, pendingMeters: plan.pendingMeters.length,
-    fillEmpty: plan.fillEmpty.length, nameWarnings: plan.nameWarnings.length,
+    fillEmpty: plan.fillEmpty.length, setFactors: plan.setFactors.length, deregister: plan.deregister.length, nameWarnings: plan.nameWarnings.length,
     diffs: plan.diffs.length, conflicts: plan.conflicts.length, historicAssignments: historic.length, blockers: plan.blockers.length,
   };
   return plan;
@@ -269,4 +278,61 @@ export function buildMemberUpdate(current, fields) {
     austritts_datum: targetDay(current.austritts_datum) || '',
   };
   return { ...body, ...fields };
+}
+
+// Teilnahmefaktor setzen, Verlauf erhalten: offenen Eintrag mit dem Vortag beenden und ab heute neu
+// anlegen; beginnt der offene Eintrag heute, wird er direkt geaendert. Liefert die API-Aufrufe.
+export function planFactorChange(participations, meterPointId, factor, today) {
+  const open = (participations || [])
+    .filter(p => p.meter_point_id === meterPointId && !p.valid_until)
+    .sort((a, b) => String(targetDay(b.valid_from)).localeCompare(String(targetDay(a.valid_from))));
+  const ops = [];
+  const cur = open[0];
+  const body = p => ({ meter_point_id: p.meter_point_id, participation_factor: p.participation_factor, share_type: p.share_type, valid_from: targetDay(p.valid_from), valid_until: targetDay(p.valid_until) || '', notes: p.notes || '' });
+  if (cur) {
+    const from = targetDay(cur.valid_from);
+    if (from > today) throw Error(`Teilnahmefaktor beginnt in der Zukunft (${from}); nicht automatisch geaendert`);
+    if (from === today) {
+      ops.push({ method: 'PUT', path: `/participations/${cur.id}`, body: { ...body(cur), participation_factor: factor, notes: 'EEGFaktura' } });
+      return ops;
+    }
+    const [y, m, d] = today.split('-').map(Number);
+    const yesterday = new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
+    ops.push({ method: 'PUT', path: `/participations/${cur.id}`, body: { ...body(cur), valid_until: yesterday } });
+  }
+  ops.push({ method: 'POST', path: '/participations', body: { meter_point_id: meterPointId, participation_factor: factor, valid_from: today, notes: 'EEGFaktura' } });
+  return ops;
+}
+
+// Zaehlpunkt abmelden: PUT /meter-points/{id} ueberschreibt Anteil, Notizen und Erzeugungsart mit den
+// gesendeten Werten -> aktuellen Datensatz zurueckschicken, nur abgemeldet_am ergaenzen.
+const MP_KEYS = ['id', 'zaehlpunkt', 'energierichtung', 'verteilungsmodell', 'zugeteilte_menge_pct', 'status', 'notes'];
+export function buildMeterDeregistration(current, date) {
+  const missing = MP_KEYS.filter(k => !(k in (current || {})));
+  if (missing.length) throw Error(`Zaehlpunkt unvollstaendig gelesen (${missing.join(', ')}); kein Update`);
+  if (current.abgemeldet_am) throw Error('Zaehlpunkt ist bereits abgemeldet');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw Error(`Ungueltiges Abmeldedatum ${date}`);
+  return {
+    zaehlpunkt: current.zaehlpunkt, energierichtung: current.energierichtung, verteilungsmodell: current.verteilungsmodell,
+    zugeteilte_menge_pct: current.zugeteilte_menge_pct, status: current.status,
+    generation_type: current.generation_type || '', notes: current.notes ?? '',
+    abgemeldet_am: date,
+  };
+}
+
+// Ziel-EEG in eegabrechnung finden: ueber die Gemeinschafts-ID (= ecId in EEGFaktura) oder die
+// RC-Nummer (tenant), die in der Gemeinschafts-ID enthalten ist.
+export function resolveTargetEeg(community, eegs) {
+  if (community.targetEegId) {
+    const e = eegs.find(x => String(x.id) === String(community.targetEegId));
+    if (!e) throw Error(`targetEegId ${community.targetEegId} nicht in eegabrechnung gefunden`);
+    return { eeg: e, ecId: community.ecId || e.gemeinschaft_id || community.tenant, how: 'config' };
+  }
+  const ec = up(community.ecId), tenant = up(community.tenant);
+  let hits = ec ? eegs.filter(e => up(e.gemeinschaft_id) === ec) : [];
+  let how = 'gemeinschaft_id';
+  if (!hits.length && tenant) { hits = eegs.filter(e => up(e.gemeinschaft_id).includes(tenant)); how = 'tenant'; }
+  const list = eegs.map(e => `${e.name || '?'} (${e.gemeinschaft_id || 'ohne Gemeinschafts-ID'}) = ${e.id}`).join('; ');
+  if (hits.length !== 1) throw Error(`${hits.length ? 'Mehrere' : 'Keine'} EEG in eegabrechnung passend zu ${community.ecId || community.tenant}. Vorhanden: ${list || 'keine'}`);
+  return { eeg: hits[0], ecId: community.ecId || hits[0].gemeinschaft_id, how };
 }

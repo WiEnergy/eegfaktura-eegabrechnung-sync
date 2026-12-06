@@ -93,7 +93,9 @@ test('differences are reported, not changed', () => {
   const plan = planMasterdata(people, targets);
   const byNr = Object.fromEntries(plan.diffs.map(d => [d.memberNo + (d.meter ? '/m' : ''), d]));
   assert.deepEqual(byNr.M1.status, { eegfaktura: 'INACTIVE', eegabrechnung: 'ACTIVE' });
-  assert.deepEqual(byNr['M2/m'].participation_factor, { eegfaktura: 50, eegabrechnung: 100 });
+  // Faktor und Abmeldung sind jetzt Aktionen statt Meldungen
+  assert.deepEqual(plan.setFactors.map(f => [f.memberNo, f.factor, f.meterPointId]), [['M2', 50, 'mp2']]);
+  assert.equal(plan.deregister.length, 0); // ohne inactiveSince kein Datum -> nur Meldung
   assert.ok(byNr['M3/m'].abgemeldet);
 });
 
@@ -161,4 +163,55 @@ test('member update sends current values back unchanged, only fills empty dates'
   assert.throws(() => buildMemberUpdate({ ...current, beitritts_datum: '2024-01-01T00:00:00Z' }, { beitritts_datum: '2025-05-02' }), /bereits gesetzt/);
   assert.throws(() => buildMemberUpdate({ id: 'u1' }, { beitritts_datum: '2025-05-02' }), /unvollstaendig/);
   assert.throws(() => buildMemberUpdate(current, { email: 'x' }), /darf nicht/);
+});
+
+test('deregistration with date planned; factor outside 1-100 only reported', () => {
+  const { people, targets } = base();
+  people[2].meters[0] = meter(3, 'INACTIVE', { inactiveSince: '2026-10-10', partFact: 1 }); // abgemeldet: kein Faktor
+  people[3].meters[0].partFact = 0.5;
+  const plan = planMasterdata(people, targets);
+  assert.deepEqual(plan.deregister, [{ memberNo: 'M3', meter: ZP(3), meterPointId: 'mp3', date: '2026-10-10' }]);
+  assert.equal(plan.setFactors.length, 0);
+  assert.ok(plan.diffs.some(d => d.memberNo === 'M4' && d.participation_factor));
+});
+
+test('factor change keeps history', async () => {
+  const { planFactorChange } = await import('../masterdata.mjs');
+  const parts = [
+    { id: 'p0', meter_point_id: 'mp1', participation_factor: 100, share_type: 'RC_R', valid_from: '2025-01-01T00:00:00Z', valid_until: '2025-12-31T00:00:00Z', notes: '' },
+    { id: 'p1', meter_point_id: 'mp1', participation_factor: 100, share_type: 'RC_R', valid_from: '2026-01-01T00:00:00Z', valid_until: null, notes: 'alt' },
+  ];
+  assert.deepEqual(planFactorChange(parts, 'mp1', 80, '2026-12-06'), [
+    { method: 'PUT', path: '/participations/p1', body: { meter_point_id: 'mp1', participation_factor: 100, share_type: 'RC_R', valid_from: '2026-01-01', valid_until: '2026-12-05', notes: 'alt' } },
+    { method: 'POST', path: '/participations', body: { meter_point_id: 'mp1', participation_factor: 80, valid_from: '2026-12-06', notes: 'EEGFaktura' } },
+  ]);
+  // gleicher Tag: direkt aendern
+  const same = planFactorChange([{ ...parts[1], valid_from: '2026-12-06' }], 'mp1', 60, '2026-12-06');
+  assert.equal(same.length, 1);
+  assert.equal(same[0].body.participation_factor, 60);
+  // kein Eintrag: neu anlegen
+  assert.equal(planFactorChange([], 'mp9', 50, '2026-12-06')[0].method, 'POST');
+});
+
+test('meter deregistration sends current values back unchanged', async () => {
+  const { buildMeterDeregistration } = await import('../masterdata.mjs');
+  const cur = { id: 'mp3', zaehlpunkt: ZP(3), energierichtung: 'GENERATION', verteilungsmodell: 'DYNAMIC', zugeteilte_menge_pct: 0, status: 'ACTIVATED', generation_type: 'PV', notes: 'Dach', abgemeldet_am: null };
+  assert.deepEqual(buildMeterDeregistration(cur, '2026-10-10'), {
+    zaehlpunkt: ZP(3), energierichtung: 'GENERATION', verteilungsmodell: 'DYNAMIC', zugeteilte_menge_pct: 0, status: 'ACTIVATED', generation_type: 'PV', notes: 'Dach', abgemeldet_am: '2026-10-10',
+  });
+  assert.throws(() => buildMeterDeregistration({ ...cur, abgemeldet_am: '2026-01-01' }, '2026-10-10'), /bereits/);
+  assert.throws(() => buildMeterDeregistration({ id: 'x' }, '2026-10-10'), /unvollstaendig/);
+});
+
+test('target EEG resolved via Gemeinschafts-ID or RC number', async () => {
+  const { resolveTargetEeg } = await import('../masterdata.mjs');
+  const eegs = [
+    { id: 'e1', name: 'WiEnergy', gemeinschaft_id: 'AT00100000000RC104940000000000709' },
+    { id: 'e2', name: 'Andere', gemeinschaft_id: 'AT00300000000RC100001000000000001' },
+  ];
+  assert.equal(resolveTargetEeg({ tenant: 'RC104940' }, eegs).eeg.id, 'e1');
+  assert.equal(resolveTargetEeg({ tenant: 'RC104940' }, eegs).ecId, 'AT00100000000RC104940000000000709');
+  assert.equal(resolveTargetEeg({ tenant: 'X', ecId: 'at00300000000rc100001000000000001' }, eegs).eeg.id, 'e2');
+  assert.throws(() => resolveTargetEeg({ tenant: 'RC999999' }, eegs), /Keine EEG.*WiEnergy/);
+  assert.equal(resolveTargetEeg({ tenant: 'RC104940', targetEegId: 'e1' }, eegs).how, 'config');
 });

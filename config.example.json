@@ -3,9 +3,7 @@
   "targetBase": "http://app-eegabrechnung-api-1:8080",
   "communities": [
     {
-      "tenant": "RC104940",
-      "ecId": "AT00100000000RC104940000000000709",
-      "targetEegId": "abbb36c6-299c-402e-975c-a512df1c33d7"
+      "tenant": "RC104940"
     }
   ],
   "days": 14,
@@ -36,7 +34,9 @@
   "masterdata": {
     "enabled": true,
     "create": false,
-    "fillEmpty": false
+    "fillEmpty": false,
+    "factors": false,
+    "deregister": false
   },
   "write": {
     "verifiedQualityMapping": false,

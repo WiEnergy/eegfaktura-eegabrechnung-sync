@@ -1,5 +1,12 @@
 # Release Notes
 
+## 2.8.0 (Dezember 2026)
+- Neu: Teilnahmefaktoren aus EEGFaktura uebernehmen (`masterdata.factors`), mit Verlauf.
+- Neu: Abmeldedaten inaktiver Zaehlpunkte setzen (`masterdata.deregister`), Zaehlpunkt wird gelesen und
+  unveraendert zurueckgeschrieben.
+- Neu: Ziel-EEG und Gemeinschafts-ID automatisch ueber die Gemeinschafts-ID in eegabrechnung;
+  `communities` braucht nur noch `tenant`. Fehler einer Gemeinschaft halten die anderen nicht auf.
+
 ## 2.7.0 (Dezember 2026)
 - Mitgliedsstatus aus den Zaehlpunkten abgeleitet (kein aktiver Zaehlpunkt = INACTIVE), Austrittsdatum
   = letzte Abmeldung.
