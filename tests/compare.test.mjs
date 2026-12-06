@@ -133,3 +133,14 @@ test('EEGFaktura report: summed October hour skipped, surplus used as residual, 
   assert.deepEqual(r.suggestion.mapping.generation, { total: 0, residual: 2 });
   assert.deepEqual(r.suggestion.mapping.quality.qovToLevel, { 1: 'L1', 2: 'L2' });
 });
+
+test('shiftScores finds a 2 h shift of existing readings', async () => {
+  const { shiftScores } = await import('../compare-lib.mjs');
+  const raw = new Map(), existing = new Map();
+  for (let i = 0; i < 400; i++) { const t = Date.UTC(2025, 5, 1) + i * 900_000; raw.set(t, 0.1 + ((i * i * 7 + i) % 101) / 100); }
+  // alt: Wiener Wandzeit (UTC+2) als UTC gespeichert -> Zeitstempel 2 h zu spaet
+  for (const [t, v] of raw) existing.set(t + 7_200_000, v);
+  const s = shiftScores(existing, raw);
+  assert.equal(s[0].shift, -120);
+  assert.ok(s[0].rate > 0.99);
+});

@@ -313,3 +313,21 @@ function qualityFromSummary(eda, raw, directions, summary, groups, mode, shift) 
   }
   return { meters, mapping, unclear, pairs, qovTotals, perMeter };
 }
+
+// Bestehende Werte in eegabrechnung gegen EEGFaktura-Rohdaten: bei welchem Zeitversatz passen sie?
+// existing: Map ts(ms) -> Gesamtwert, raw: Map ts(ms) -> Gesamtwert. Liefert Trefferquote je Versatz.
+export function shiftScores(existing, raw, shifts = [-180, -165, -150, -135, -120, -105, -90, -75, -60, -45, -30, -15, 0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180]) {
+  const result = [];
+  for (const shift of shifts) {
+    let compared = 0, matched = 0, nonzero = 0;
+    for (const [ts, v] of existing) {
+      const r = raw.get(ts + shift * MINUTE);
+      if (r === undefined) continue;
+      compared++;
+      if (Math.abs(v) > 0.0005) nonzero++;
+      if (Math.abs(r - v) < 0.001 && Math.abs(v) > 0.0005) matched++;
+    }
+    result.push({ shift, compared, matchedNonzero: matched, rate: nonzero ? matched / nonzero : 0 });
+  }
+  return result.sort((a, b) => b.rate - a.rate || Math.abs(a.shift) - Math.abs(b.shift));
+}

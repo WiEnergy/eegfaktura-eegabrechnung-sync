@@ -1,6 +1,6 @@
 **WICHTIG: NICHT PRODUKTIONSFREIGEGEBEN. Siehe PRODUCTION-READINESS.md.**
 
-# EEGFaktura -> eegabrechnung Sync v2.8.2
+# EEGFaktura -> eegabrechnung Sync v2.9.0
 
 Liest Stammdaten und Viertelstundenwerte aus EEGFaktura, erzeugt daraus EDA-kompatible
 Energiedaten-XLSX fuer eegabrechnung, ruft die Import-Vorschau auf und gleicht Mitglieder
@@ -88,6 +88,24 @@ Einmalig manuell ausfuehren, danach wieder `null` (der Scheduler laedt laufend n
 ```bash
 docker compose run --rm -e SYNC_WRITE_CONFIRM=YES eegfaktura-sync
 ```
+
+## Konflikte mit vorhandenen Werten
+Vorhandene, abweichende Werte in eegabrechnung werden nie automatisch ueberschrieben. Ursache klaeren:
+
+```bash
+docker compose run --rm eegfaktura-sync node diagnose.mjs RC104940 2026-10-04 2026-10-11
+```
+
+zeigt je Zaehlpunkt Quelle und Importdatum der vorhandenen Werte und den Zeitversatz, bei dem sie zu
+EEGFaktura passen (-60/-120 min = frueher Wiener Zeit als UTC importiert). Korrekturlauf, auf den
+betroffenen Zeitraum begrenzt (vorher sichern):
+
+```bash
+docker compose run --rm -e SYNC_WRITE_CONFIRM=YES -e SYNC_CONFLICT_MODE=overwrite -e SYNC_MODE=import \
+  -e SYNC_START_DATE=2026-09-27 -e SYNC_END_DATE=2026-11-02 eegfaktura-sync
+```
+
+Der Scheduler ueberschreibt nie.
 
 ## Dauerbetrieb (solange EEGFaktura fuehrend ist)
 Der Dienst `eegfaktura-scheduler` laeuft dauerhaft und startet den Sync taeglich zur eingestellten

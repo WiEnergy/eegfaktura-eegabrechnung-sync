@@ -1,5 +1,11 @@
 # Release Notes
 
+## 2.9.0 (Dezember 2026)
+- Neu: `diagnose.mjs` vergleicht vorhandene Werte in eegabrechnung mit EEGFaktura (Quelle, Importdatum,
+  Zeitversatz).
+- Neu: einmaliger Korrekturlauf mit `SYNC_CONFLICT_MODE=overwrite` (Freigabeprueffung laesst Konflikte dann
+  zu); der Scheduler entfernt diese Variable immer.
+
 ## 2.8.2 (Dezember 2026)
 - Zaehlpunkte im EEGFaktura-Status INIT mit Aktivierungsdatum werden angelegt (liefern bereits Daten).
 - Messwerte von Zaehlpunkten, die eegabrechnung nicht kennt, werden aus den Dateien herausgenommen und

@@ -16,6 +16,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function runSync(plan, schedule) {
   const env = { ...process.env, SYNC_MODE: schedule.mode || 'preview' };
+  delete env.SYNC_CONFLICT_MODE; // Ueberschreiben nie automatisch
   if (plan.kind === 'backfill') { env.SYNC_START_DATE = plan.startDate; env.SYNC_END_DATE = plan.endDate; }
   else { env.SYNC_DAYS = String(plan.days); env.SYNC_START_DATE = ''; env.SYNC_END_DATE = ''; }
   return new Promise(resolve => {

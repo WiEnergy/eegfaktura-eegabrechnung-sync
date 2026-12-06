@@ -18,6 +18,8 @@ if (env.SYNC_MODE) cfg.mode = env.SYNC_MODE;
 if (env.SYNC_DAYS) cfg.days = Number(env.SYNC_DAYS);
 if (env.SYNC_START_DATE !== undefined) cfg.startDate = env.SYNC_START_DATE || null;
 if (env.SYNC_END_DATE !== undefined) cfg.endDate = env.SYNC_END_DATE || null;
+// Einmaliges Ueberschreiben vorhandener Werte, z. B. fuer einen Korrekturlauf (nie im Scheduler).
+if (env.SYNC_CONFLICT_MODE) cfg.write = { ...(cfg.write || {}), conflictMode: env.SYNC_CONFLICT_MODE };
 // "validate" war bisher erlaubt, aber ohne eigene Funktion -> wie preview behandeln.
 const mode = !cfg.mode || cfg.mode === 'validate' ? 'preview' : cfg.mode;
 const base = (cfg.sourceBase || 'https://eegfaktura.at').replace(/\/$/, '');
@@ -61,6 +63,7 @@ const report = {
   createdAt: new Date().toISOString(),
   mode,
   writeEnabled: mode === 'import',
+  conflictMode: cfg.write?.conflictMode,
   status: 'running',
   communities: [],
   warnings: [],

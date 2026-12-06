@@ -24,3 +24,12 @@ test('write requires valid conflictMode', () => {
 
 test('write blocked without confirm env', () =>
   assert.throws(() => requireWriteGate({ mode: 'import', write: verified }, [row, row], p), /SYNC_WRITE_CONFIRM/));
+
+test('conflicts allowed only with conflictMode overwrite', () => {
+  process.env.SYNC_WRITE_CONFIRM = 'YES';
+  const conflict = { ...p, new_rows: 1, conflict_rows: 1 };
+  try {
+    assert.throws(() => requireWriteGate({ mode: 'import', write: verified }, [row, row], conflict), /conflict/);
+    assert.equal(requireWriteGate({ mode: 'import', write: { ...verified, conflictMode: 'overwrite' } }, [row, row], conflict), true);
+  } finally { delete process.env.SYNC_WRITE_CONFIRM; }
+});
