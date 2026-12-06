@@ -100,7 +100,11 @@ export function mapReading(id, d, meta, mapping) {
 // Breites EDA-Layout: Zeile 1 Zaehlpunkte, Zeile 2 Metercodes, Zeile 3 Richtung, danach Zeitreihen.
 // Zeitstempel werden als UTC-Wandzeit geschrieben; eegabrechnung parst ohne Zone (= UTC) und
 // speichert EDA-XML-Messwerte ebenfalls als UTC-Zeitpunkte -> konsistent, keine DST-Mehrdeutigkeit.
-export function matrix(rows) {
+// tsFormat 'plain': '2026-10-25 01:00:00' (UTC ohne Zone; fuer eegabrechnung bis Dez 2026, das Zeiten
+// ohne Zone als UTC liest). 'z': '2026-10-25T01:00:00Z' (explizit UTC; noetig ab dem Fix, mit dem
+// eegabrechnung Zeiten ohne Zone als Wiener Ortszeit liest).
+export function matrix(rows, { tsFormat = 'plain' } = {}) {
+  if (!['plain', 'z'].includes(tsFormat)) throw Error(`xlsxTimestamps must be "plain" or "z", got ${tsFormat}`);
   const ids = [...new Set(rows.map(r => r.meter))].sort();
   const specs = [];
   for (const id of ids) {
@@ -130,7 +134,7 @@ export function matrix(rows) {
   }
   const result = [h1, h2, h3];
   for (const ts of [...new Set(rows.map(r => r.ts))].sort()) {
-    const line = [ts.replace('T', ' ').replace(/\.\d{3}Z$/, '')];
+    const line = [tsFormat === 'z' ? ts.replace(/\.\d{3}Z$/, 'Z') : ts.replace('T', ' ').replace(/\.\d{3}Z$/, '')];
     for (const s of specs) {
       const r = lookup.get(ts + '|' + s.id);
       if (!r) throw Error(`Missing interval ${ts} for ${s.id}; cannot represent missing reading as zero`);
@@ -157,8 +161,8 @@ export function splitByTimestamps(rows) {
 
 // Inhaltlicher Fingerabdruck fuer das Importjournal. Die XLSX-Datei selbst enthaelt
 // Erstellungszeitstempel und ist daher bei jedem Lauf anders.
-export function dataFingerprint(eegId, rows) {
-  const canonical = JSON.stringify([eegId, matrix(rows)]);
+export function dataFingerprint(eegId, rows, opts) {
+  const canonical = JSON.stringify([eegId, matrix(rows, opts)]);
   return crypto.createHash('sha256').update(canonical).digest('hex');
 }
 
@@ -313,4 +317,22 @@ export function planRun(date, schedule = {}) {
     return { kind: 'backfill', startDate: prev, endDate: date };
   }
   return { kind: 'daily', days: schedule.days ?? 14 };
+}
+
+// ---- Leseverhalten von eegabrechnung fuer Zeitstempel ohne Zone erkennen ----
+// Probezeile 2026-01-01 00:30 ohne Zone: liest eegabrechnung sie als UTC, meldet die Vorschau
+// period_start 2026-01-01 (-> wir schreiben 'plain'); liest es Wiener Ortszeit (23:30 UTC am Vortag),
+// meldet sie 2025-12-31 (-> wir schreiben 'z' mit expliziter Zone).
+export const PROBE_TS = '2026-01-01T00:30:00.000Z';
+
+export function probeRows(meter, direction) {
+  const row = { meter, direction, ts: PROBE_TS, total: 0, quality: 'L1' };
+  if (direction === 'GENERATION') row.residual = 0; else { row.community = 0; row.self = 0; }
+  return [row];
+}
+
+export function timestampFormatFromPreview(preview) {
+  if (preview?.period_start === '2026-01-01') return 'plain';
+  if (preview?.period_start === '2025-12-31') return 'z';
+  throw Error(`Zeitzonen-Probe nicht eindeutig (period_start ${preview?.period_start ?? 'fehlt'}); Import gesperrt`);
 }

@@ -1,6 +1,6 @@
 **WICHTIG: NICHT PRODUKTIONSFREIGEGEBEN. Siehe PRODUCTION-READINESS.md.**
 
-# EEGFaktura -> eegabrechnung Sync v2.9.0
+# EEGFaktura -> eegabrechnung Sync v2.10.0
 
 Liest Stammdaten und Viertelstundenwerte aus EEGFaktura, erzeugt daraus EDA-kompatible
 Energiedaten-XLSX fuer eegabrechnung, ruft die Import-Vorschau auf und gleicht Mitglieder
@@ -36,6 +36,7 @@ nennt der Bericht alle vorhandenen EEGs. Ein Fehler bei einer Gemeinschaft haelt
 | `startDate` / `endDate` | optional `YYYY-MM-DD` fuer Nachladen; `endDate` exklusiv |
 | `mode` | `preview` (Standard) oder `import` |
 | `mapping.*` | Kanalindizes; `total` ist Pflicht. EEGFaktura (nachgewiesen): Erzeuger-Restueberschuss `value[1]`, `qovToLevel` `{"0":"skip","1":"L1","2":"L2","3":"skip"}`. `skip` = Intervall nicht uebernehmen |
+| `xlsxTimestamps` | `auto` (Standard): eine Probe-Vorschau ohne Schreibzugriff erkennt, ob eegabrechnung Zeiten ohne Zone als UTC (alt, -> `plain`) oder als Wiener Ortszeit (mit Zeitzonen-Fix, -> `z` mit expliziter Zone) liest. Unklares Ergebnis sperrt die Verarbeitung |
 | `write.conflictMode` | `skip` oder `overwrite` -> wird als `?mode=` an eegabrechnung uebergeben |
 | `write.verified*` | Freigabeflags, nur nach eigenem Nachweis setzen |
 

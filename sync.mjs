@@ -6,7 +6,7 @@ import { requireWriteGate, atomicJson } from './safety.mjs';
 import { planMasterdata, earliestDate, buildMemberUpdate, planFactorChange, buildMeterDeregistration, resolveTargetEeg } from './masterdata.mjs';
 import { viennaDate } from './lib.mjs';
 import { api, eegfakturaAuth } from './http.mjs';
-import { peopleOf, meterMap, normRaw, mapReading, matrix, reconcile, dayWindows, toMillis, dataFingerprint, splitByTimestamps } from './lib.mjs';
+import { peopleOf, meterMap, normRaw, mapReading, matrix, reconcile, dayWindows, toMillis, dataFingerprint, splitByTimestamps, probeRows, timestampFormatFromPreview } from './lib.mjs';
 
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const BATCH_METERS = 50;
@@ -202,6 +202,24 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
   } catch (e) { report.warnings.push(`${c.tenant}: Zaehlpunkte in eegabrechnung nicht lesbar (${e.message}); keine Vorfilterung`); }
   const unknownTotal = {};
 
+  // Zeitstempelformat: per Probe-Vorschau ermitteln, wie eegabrechnung Zeiten ohne Zone liest.
+  let tsFormat = null, tsFormatError = null;
+  const wanted = cfg.xlsxTimestamps || 'auto';
+  try {
+    const probeMeter = knownMeters && [...meta.keys()].find(id => knownMeters.has(id));
+    if (!probeMeter) throw Error('kein bekannter Zaehlpunkt fuer die Probe');
+    const probeFile = path.join(out, `${safe}-zeitzonen-probe.xlsx`);
+    await saveXlsx(matrix(probeRows(probeMeter, meta.get(probeMeter).direction), { tsFormat: 'plain' }), probeFile);
+    const detected = timestampFormatFromPreview(await api(`${eegPath}/import/energiedaten/preview`, { method: 'POST', headers: bearer, body: xlsxForm(probeFile) }));
+    fs.unlinkSync(probeFile);
+    if (wanted !== 'auto' && wanted !== detected) throw Error(`xlsxTimestamps "${wanted}" passt nicht zu eegabrechnung (erkannt: "${detected}")`);
+    tsFormat = detected;
+    entry.xlsxTimestamps = detected;
+  } catch (e) {
+    tsFormatError = e.message;
+    report.warnings.push(`${c.tenant}: ${e.message}`);
+  }
+
   const journalFile = path.join(out, `${safe}-import-journal.json`);
   // "startDate": "auto" -> vollstaendige Erstuebertragung ab dem fruehesten Aktivierungsdatum.
   const startDate = cfg.startDate === 'auto' ? earliestDate(people) : cfg.startDate;
@@ -216,7 +234,8 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
     if (missingResidual) report.warnings.push(`${batch.file}: ${missingResidual} generation rows without residual; NOT billable`);
     if (missingQuality) report.warnings.push(`${batch.file}: ${missingQuality} rows without verified quality; NOT billable`);
 
-    await saveXlsx(matrix(rows), file);
+    if (!tsFormat) throw Error(`Zeitstempelformat unbekannt (${tsFormatError || 'keine Probe'}); Datei nicht verarbeitet`);
+    await saveXlsx(matrix(rows, { tsFormat }), file);
     batch.preview = await api(`${eegPath}/import/energiedaten/preview`, { method: 'POST', headers: bearer, body: xlsxForm(file) });
     if (batch.preview?.total_rows !== rows.length) report.warnings.push(`${batch.file}: preview count ${batch.preview?.total_rows} != ${rows.length}`);
     if (batch.preview?.skipped_meters) report.warnings.push(`${batch.file}: ${batch.preview.skipped_meters} meters unknown in eegabrechnung`);
@@ -229,7 +248,7 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
       report.warnings.push(`${batch.file}: import blocked: ${e.message}`);
       return;
     }
-    const digest = dataFingerprint(c.targetEegId, rows);
+    const digest = dataFingerprint(c.targetEegId, rows, { tsFormat });
     const journal = fs.existsSync(journalFile) ? JSON.parse(fs.readFileSync(journalFile, 'utf8')) : {};
     if (journal[digest]?.status === 'done') { batch.import = { skipped: 'already imported', sha256: digest }; return; }
     if (journal[digest]?.status === 'pending') throw Error(`Uncertain previous import ${digest}. Inspect journal and eegabrechnung before retry`);

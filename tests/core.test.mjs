@@ -99,3 +99,21 @@ test('meters with gaps go into separate files, no zero-filled intervals', async 
   assert.deepEqual(groups[1].map(x => x.meter), ['C']);
   for (const g of groups) matrix(g); // jede Gruppe ist ohne Luecken darstellbar
 });
+
+test('timestamp format plain (UTC without zone) or z (explicit UTC)', () => {
+  const r = mapReading(id, { ...d, ts: Date.UTC(2026, 9, 25, 1, 0) }, { direction: 'CONSUMPTION' }, consumption);
+  assert.equal(matrix([r])[3][0], '2026-10-25 01:00:00');
+  assert.equal(matrix([r], { tsFormat: 'z' })[3][0], '2026-10-25T01:00:00Z');
+  assert.throws(() => matrix([r], { tsFormat: 'vienna' }));
+});
+
+test('timestamp format detected from probe preview', async () => {
+  const { probeRows, timestampFormatFromPreview, PROBE_TS } = await import('../lib.mjs');
+  const m = matrix(probeRows(id, 'CONSUMPTION'));
+  assert.equal(m[3][0], '2026-01-01 00:30:00');
+  assert.equal(PROBE_TS, '2026-01-01T00:30:00.000Z');
+  assert.equal(matrix(probeRows(id, 'GENERATION'))[1].length, 5); // Zeit, Gesamt, MM, Restueberschuss, MM
+  assert.equal(timestampFormatFromPreview({ period_start: '2026-01-01' }), 'plain');
+  assert.equal(timestampFormatFromPreview({ period_start: '2025-12-31' }), 'z');
+  assert.throws(() => timestampFormatFromPreview({}), /nicht eindeutig/);
+});

@@ -1,5 +1,11 @@
 # Release Notes
 
+## 2.10.0 (Dezember 2026)
+- Neu: `xlsxTimestamps` (Standard `auto`). Je Lauf erkennt eine Probe-Vorschau (schreibt nichts), wie
+  eegabrechnung Zeiten ohne Zone liest: alt als UTC -> Sync schreibt wie bisher; mit dem Zeitzonen-Fix als
+  Wiener Ortszeit -> Sync schreibt `2026-10-25T01:00:00Z`. Damit kann eegabrechnung unabhaengig vom Sync
+  aktualisiert werden. Unklares Ergebnis oder widersprechende feste Einstellung sperrt die Verarbeitung.
+
 ## 2.9.0 (Dezember 2026)
 - Neu: `diagnose.mjs` vergleicht vorhandene Werte in eegabrechnung mit EEGFaktura (Quelle, Importdatum,
   Zeitversatz).
