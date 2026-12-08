@@ -60,7 +60,7 @@ function bestehendAm(entries, d) {
 
 // Plan für einen Zählpunkt: Operationen gegen /participations, damit eegabrechnung ab dem ersten Tag mit Daten
 // dem Verlauf aus den Daten entspricht. Der letzte Zeitraum bleibt offen.
-export function planVerlauf(meterPointId, perList, entries) {
+export function planVerlauf(meterPointId, perList, entries, ueblicheArt = '') {
   if (!perList.length) return [];
   const ab = perList[0].von;
   const soll = (d) => (perList.find((p) => p.von <= d && p.bis >= d) || perList[perList.length - 1]).faktor;
@@ -87,7 +87,7 @@ export function planVerlauf(meterPointId, perList, entries) {
       } else ops.push({ method: 'PUT', path: `/participations/${e.id}`, body: body(e, { valid_until: plus(ab, -1) }) });
     }
   }
-  const shareType = entries.find((e) => e.share_type)?.share_type || '';
+  const shareType = entries.find((e) => e.share_type)?.share_type || ueblicheArt;
   const vorher = entries.some((e) => tag(e.valid_from) < ab);
   perList.forEach((p, i) => {
     if (i === 0 && (ersterVerlaengert || (Math.abs(p.faktor - 100) < TOL && !vorher && perList.length === 1))) return;
@@ -114,15 +114,20 @@ export async function faktorverlaufAnwenden({ tfTage, eegPath, bearer, cfg, mode
   const alle = Array.isArray(parts) ? parts : Array.isArray(parts?.items) ? parts.items : Array.isArray(parts?.data) ? parts.data : [];
   const json = { ...bearer, 'Content-Type': 'application/json' };
   const res = { art, geaendert: [], uebersprungen: [], fehler: [] };
+  // Anteilsart für Zählpunkte ohne Eintrag: die in dieser EEG übliche (z. B. RC_R, CC)
+  const arten = {};
+  for (const p of alle) if (p.share_type) arten[p.share_type] = (arten[p.share_type] || 0) + 1;
+  const ueblich = Object.entries(arten).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
   for (const [meter, tage] of tfTage) {
     const eintraege = mps.get(meter) || [];
     if (eintraege.length !== 1) { if (eintraege.length > 1) res.uebersprungen.push({ meter, grund: 'mehrere Einträge (Mieterwechsel)' }); continue; }
     const mp = eintraege[0];
     let perList = perioden(tage);
-    // „full“: nur wenn die Daten ab der Registrierung vorliegen (sonst bliebe der Anfang falsch)
+    // „full“: Verlauf ab der Registrierung. Die ersten Werte kommen oft erst einige Tage danach; für die Tage
+    // dazwischen gibt es nichts abzurechnen, der erste Faktor gilt daher ab der Registrierung.
     if (art === 'full') {
       const reg = earliestReg?.get(meter);
-      if (reg && perList[0].von > plus(reg, 3)) { res.uebersprungen.push({ meter, grund: `Daten erst ab ${perList[0].von}, registriert ${reg}` }); continue; }
+      if (reg && reg < perList[0].von) perList[0] = { ...perList[0], von: reg };
     }
     if (mp.abgemeldet_am) perList = perList.filter((p) => p.von < tag(mp.abgemeldet_am));
     if (!perList.length) continue;
@@ -134,7 +139,7 @@ export async function faktorverlaufAnwenden({ tfTage, eegPath, bearer, cfg, mode
       continue;
     }
     const entries = alle.filter((p) => p.meter_point_id === mp.id);
-    const ops = planVerlauf(mp.id, perList, entries);
+    const ops = planVerlauf(mp.id, perList, entries, ueblich);
     if (!ops.length) continue;
     const info = { meter, verlauf: perList.map((p) => `${p.von}: ${p.faktor} %`).join(', '), ops: ops.length };
     if (!write) { res.geaendert.push({ ...info, plan: ops }); continue; }

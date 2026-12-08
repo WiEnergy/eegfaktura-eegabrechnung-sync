@@ -340,9 +340,19 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
             if (ts < win.from || ts >= win.to) { outside++; continue; }
             const reg = earliestReg.get(meter.meter);
             if (reg && ts < viennaMidnight(reg)) {
-              const b = beforeReg[meter.meter] ||= { registriert_seit: reg, firstReading: new Date(ts).toISOString().slice(0, 10), count: 0 };
+              const b = beforeReg[meter.meter] ||= { registriert_seit: reg, firstReading: new Date(ts).toISOString().slice(0, 10), count: 0, mitWert: 0 };
               if (new Date(ts).toISOString().slice(0, 10) < b.firstReading) b.firstReading = new Date(ts).toISOString().slice(0, 10);
               b.count++;
+              // EEGFaktura liefert fuer die Zeit vor der Aktivierung meist leere Werte (0) -> nur echte Werte melden
+              try {
+                const r = ['CONSUMPTION', 'GENERATION'].includes(meta.get(meter.meter).direction) ? mapReading(meter.meter, d, meta.get(meter.meter), cfg.mapping) : null;
+                if (r && Number(r.total) > 0) {
+                  b.mitWert++;
+                  const dd = new Date(ts).toISOString().slice(0, 10);
+                  if (!b.ersterWert || dd < b.ersterWert) b.ersterWert = dd;
+                  if (!b.letzterWert || dd > b.letzterWert) b.letzterWert = dd;
+                }
+              } catch {}
               continue;
             }
             if (!['CONSUMPTION', 'GENERATION'].includes(meta.get(meter.meter).direction)) {
@@ -402,7 +412,11 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
   }
   if (Object.keys(beforeReg).length) {
     entry.readingsBeforeRegistration = beforeReg;
-    report.warnings.push(`${c.tenant}: Messwerte vor dem Registrierungsdatum in eegabrechnung nicht uebertragen: ${Object.entries(beforeReg).map(([m, b]) => `${m} (Daten ab ${b.firstReading}, registriert_seit ${b.registriert_seit}, ${b.count} Werte)`).join(', ')}`);
+    const echt = Object.entries(beforeReg).filter(([, b]) => b.mitWert > 0);
+    const leer = Object.keys(beforeReg).length - echt.length;
+    if (echt.length)
+      report.warnings.push(`${c.tenant}: Messwerte (> 0) vor dem Registrierungsdatum in eegabrechnung nicht uebertragen: ${echt.map(([m, b]) => `${m} (${b.mitWert} Werte > 0 von ${b.ersterWert} bis ${b.letzterWert}, registriert_seit ${b.registriert_seit})`).join(', ')}`);
+    if (leer) entry.leereWerteVorRegistrierung = leer; // nur Nullwerte vor der Aktivierung: kein Hinweis noetig
   }
   try {
     await faktorverlaufAnwenden({ tfTage, eegPath, bearer, cfg, mode, report, entry, tenant: c.tenant, api, earliestReg, meta });

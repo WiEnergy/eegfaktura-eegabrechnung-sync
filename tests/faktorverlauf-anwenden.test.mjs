@@ -17,3 +17,17 @@ test('anwenden mit Schutz und Schreiben', async () => {
   assert.equal(r.uebersprungen[0].meter, 'AT2');
   assert.deepEqual(calls.filter((c) => c[0] !== 'GET').map((c) => c[0]), ['DELETE', 'POST']);
 });
+test('full: erster Faktor gilt ab Registrierung, Anteilsart aus der EEG', async () => {
+  const tfTage = new Map([['AT3', new Map([['2026-10-09', 80], ['2026-10-10', 80]])]]);
+  const posts = [];
+  const api = async (url, o = {}) => {
+    if (url.endsWith('/members')) return [{ meter_points: [{ id: 'm3', meter_id: 'AT3' }] }];
+    if (url.endsWith('/participations') && !o.method) return { items: [{ id: 'x', meter_point_id: 'andere', participation_factor: 50, share_type: 'RC_R', valid_from: '2026-01-01' }] };
+    if (o.method === 'POST') posts.push(JSON.parse(o.body));
+    return {}; };
+  const r = await faktorverlaufAnwenden({ tfTage, eegPath: '/e', bearer: {}, cfg: { masterdata: { factorHistory: 'full' }, write: { verifiedMasterdataPlan: true } },
+    mode: 'import', report: { warnings: [] }, entry: {}, tenant: 'RC1', api, earliestReg: new Map([['AT3', '2026-10-01']]), meta: new Map([['AT3', { factor: 80 }]]) });
+  assert.equal(r.geaendert.length, 1);
+  assert.equal(posts[0].valid_from, '2026-10-01');
+  assert.equal(posts[0].share_type, 'RC_R');
+});
