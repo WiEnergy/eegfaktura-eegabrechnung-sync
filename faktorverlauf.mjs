@@ -111,7 +111,7 @@ export async function faktorverlaufAnwenden({ tfTage, eegPath, bearer, cfg, mode
     (mps.get(id) || mps.set(id, []).get(id)).push(mp);
   }
   const parts = await api(`${eegPath}/participations`, { headers: bearer });
-  const alle = Array.isArray(parts) ? parts : Array.isArray(parts?.data) ? parts.data : [];
+  const alle = Array.isArray(parts) ? parts : Array.isArray(parts?.items) ? parts.items : Array.isArray(parts?.data) ? parts.data : [];
   const json = { ...bearer, 'Content-Type': 'application/json' };
   const res = { art, geaendert: [], uebersprungen: [], fehler: [] };
   for (const [meter, tage] of tfTage) {

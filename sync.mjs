@@ -21,6 +21,7 @@ if (env.SYNC_DAYS) cfg.days = Number(env.SYNC_DAYS);
 if (env.SYNC_START_DATE !== undefined) cfg.startDate = env.SYNC_START_DATE || null;
 if (env.SYNC_END_DATE !== undefined) cfg.endDate = env.SYNC_END_DATE || null;
 // Einmaliges Ueberschreiben vorhandener Werte, z. B. fuer einen Korrekturlauf (nie im Scheduler).
+if (env.SYNC_FACTOR_HISTORY) cfg.masterdata = { ...(cfg.masterdata || {}), factorHistory: env.SYNC_FACTOR_HISTORY };
 if (env.SYNC_CONFLICT_MODE) cfg.write = { ...(cfg.write || {}), conflictMode: env.SYNC_CONFLICT_MODE };
 // "validate" war bisher erlaubt, aber ohne eigene Funktion -> wie preview behandeln.
 const mode = !cfg.mode || cfg.mode === 'validate' ? 'preview' : cfg.mode;
@@ -190,7 +191,7 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
         writeAllowed();
         const done = { meters: 0, failed: [] };
         const parts = await api(`${eegPath}/participations`, { headers: bearer });
-        const list = Array.isArray(parts) ? parts : Array.isArray(parts?.data) ? parts.data : [];
+        const list = Array.isArray(parts) ? parts : Array.isArray(parts?.items) ? parts.items : Array.isArray(parts?.data) ? parts.data : [];
         const today = viennaDate(Date.now());
         for (const f of plan.setFactors) {
           try {
@@ -301,6 +302,8 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
     batch.import = { ...response, sha256: digest };
   };
 
+  // Teilnahmefaktor je Zaehlpunkt und Tag aus den (gewichteten) EEGFaktura-Werten, fuer factorHistory
+  const tfTage = new Map();
   for (const win of dayWindows({ days: cfg.days, batchDays: cfg.batchDays, startDate, endDate: cfg.endDate })) {
     const range = { from: new Date(win.from).toISOString(), to: new Date(win.to).toISOString() };
     const fail = (batch, e) => {
@@ -360,6 +363,8 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
       continue;
     }
     if (!rows.length) { entry.batches.push({ ...fetchInfo, warning: 'No readings returned', skippedByQuality: skipped }); continue; }
+    // vor der fullTotal-Umrechnung: hier sind die Werte noch mit dem Teilnahmefaktor gewichtet
+    tagesfaktorenSammeln(rows, tfTage, meta);
 
     // Bezug: gewichteten Gesamtwert aus EEGFaktura auf den vollen Messwert (G.01) zurückrechnen – so speichert
     // eegabrechnung den eigenen EDA-Import. Abschalten: mapping.consumption.fullTotal = false
@@ -394,6 +399,11 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
   if (Object.keys(beforeReg).length) {
     entry.readingsBeforeRegistration = beforeReg;
     report.warnings.push(`${c.tenant}: Messwerte vor dem Registrierungsdatum in eegabrechnung nicht uebertragen: ${Object.entries(beforeReg).map(([m, b]) => `${m} (Daten ab ${b.firstReading}, registriert_seit ${b.registriert_seit}, ${b.count} Werte)`).join(', ')}`);
+  }
+  try {
+    await faktorverlaufAnwenden({ tfTage, eegPath, bearer, cfg, mode, report, entry, tenant: c.tenant, api, earliestReg, meta });
+  } catch (e) {
+    report.warnings.push(`${c.tenant}: Teilnahmefaktor-Verlauf: ${e.message}`);
   }
   console.log(`${c.tenant}: ${people.length} participants, ${meters.length} meters, ${entry.batches.reduce((a, b) => a + b.rows, 0)} readings`);
 }
