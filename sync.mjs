@@ -360,6 +360,18 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
     }
     if (!rows.length) { entry.batches.push({ ...fetchInfo, warning: 'No readings returned', skippedByQuality: skipped }); continue; }
 
+    // Bezug: gewichteten Gesamtwert aus EEGFaktura auf den vollen Messwert (G.01) zurückrechnen – so speichert
+    // eegabrechnung den eigenen EDA-Import. Abschalten: mapping.consumption.fullTotal = false
+    if (cfg.mapping?.consumption?.fullTotal !== false) {
+      const g = vollerMesswert(rows, meta);
+      for (const [m, u] of Object.entries(g.umgerechnet)) {
+        const e = (entry.fullTotal ||= {})[m] ||= { tage: 0, faktor: u.faktor };
+        e.tage += u.tage;
+        e.faktor = u.faktor;
+      }
+      if (Object.keys(g.unklar).length) report.warnings.push(`${c.tenant} ${win.label}: Teilnahmefaktor nicht aus den Werten bestimmbar, Gesamtverbrauch unverändert: ${Object.entries(g.unklar).map(([m, d]) => `${m.slice(-8)} (${d.length} Tage)`).join(', ')}`);
+    }
+    
     const groups = splitByTimestamps(rows);
     for (const [g, groupRows] of groups.entries()) {
       const name = `${safe}-${win.label}${groups.length > 1 ? `-${g + 1}` : ''}.xlsx`;
