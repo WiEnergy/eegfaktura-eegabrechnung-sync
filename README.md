@@ -36,6 +36,7 @@ nennt der Bericht alle vorhandenen EEGs. Ein Fehler bei einer Gemeinschaft haelt
 | `startDate` / `endDate` | optional `YYYY-MM-DD` fuer Nachladen; `endDate` exklusiv |
 | `mode` | `preview` (Standard) oder `import` |
 | `mapping.*` | Kanalindizes; `total` ist Pflicht. EEGFaktura (nachgewiesen): Erzeuger-Restueberschuss `value[1]`, `qovToLevel` `{"0":"skip","1":"L1","2":"L2","3":"skip"}`. `skip` = Intervall nicht uebernehmen |
+| `mapping.consumption.fullTotal` | Standard an: Gesamtverbrauch bei Teilnahmefaktor < 100 % auf den vollen Messwert (G.01) zurückrechnen (EEGFaktura liefert G.01 × Faktor; eegabrechnung speichert beim EDA-Import G.01). Faktor je Tag aus den Werten, Eigendeckung/Anteil/Einspeisung unverändert. `false` = aus |
 | `xlsxTimestamps` | `auto` (Standard): eine Probe-Vorschau ohne Schreibzugriff erkennt, ob eegabrechnung Zeiten ohne Zone als UTC (alt, -> `plain`) oder als Wiener Ortszeit (mit Zeitzonen-Fix, -> `z` mit expliziter Zone) liest. Unklares Ergebnis sperrt die Verarbeitung |
 | `write.conflictMode` | `skip` oder `overwrite` -> wird als `?mode=` an eegabrechnung uebergeben |
 | `write.verified*` | Freigabeflags, nur nach eigenem Nachweis setzen |
