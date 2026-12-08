@@ -6,6 +6,7 @@ import { requireWriteGate, atomicJson } from './safety.mjs';
 import { planMasterdata, earliestDate, buildMemberUpdate, planFactorChange, buildMeterDeregistration, buildMeterRegistrationFix, resolveTargetEeg } from './masterdata.mjs';
 import { viennaDate, viennaMidnight } from './lib.mjs';
 import { api, eegfakturaAuth } from './http.mjs';
+import { vollerMesswert } from './gewichtung.mjs';
 import { peopleOf, meterMap, normRaw, mapReading, matrix, reconcile, dayWindows, toMillis, dataFingerprint, splitByTimestamps, probeRows, timestampFormatFromPreview, chooseProbeMeter, shiftDay } from './lib.mjs';
 
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
