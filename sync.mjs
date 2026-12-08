@@ -22,6 +22,9 @@ if (env.SYNC_START_DATE !== undefined) cfg.startDate = env.SYNC_START_DATE || nu
 if (env.SYNC_END_DATE !== undefined) cfg.endDate = env.SYNC_END_DATE || null;
 // Einmaliges Ueberschreiben vorhandener Werte, z. B. fuer einen Korrekturlauf (nie im Scheduler).
 if (env.SYNC_FACTOR_HISTORY) cfg.masterdata = { ...(cfg.masterdata || {}), factorHistory: env.SYNC_FACTOR_HISTORY };
+// Nur Teilnahmefaktor-Verlauf korrigieren: Messwerte lesen, aber keine XLSX, keine Import-Vorschau, kein Import
+// (spart Speicher und Zeit beim Korrekturlauf ueber die ganze Historie).
+const factorOnly = env.SYNC_FACTOR_ONLY === '1';
 if (env.SYNC_CONFLICT_MODE) cfg.write = { ...(cfg.write || {}), conflictMode: env.SYNC_CONFLICT_MODE };
 // "validate" war bisher erlaubt, aber ohne eigene Funktion -> wie preview behandeln.
 const mode = !cfg.mode || cfg.mode === 'validate' ? 'preview' : cfg.mode;
@@ -365,6 +368,7 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
     if (!rows.length) { entry.batches.push({ ...fetchInfo, warning: 'No readings returned', skippedByQuality: skipped }); continue; }
     // vor der fullTotal-Umrechnung: hier sind die Werte noch mit dem Teilnahmefaktor gewichtet
     tagesfaktorenSammeln(rows, tfTage, meta);
+    if (factorOnly) { entry.batches.push({ ...fetchInfo, rows: rows.length, factorOnly: true }); rows = null; continue; }
 
     // Bezug: gewichteten Gesamtwert aus EEGFaktura auf den vollen Messwert (G.01) zurückrechnen – so speichert
     // eegabrechnung den eigenen EDA-Import. Abschalten: mapping.consumption.fullTotal = false
