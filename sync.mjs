@@ -140,6 +140,7 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
         catch (e) { dr.datumFehler = e.message; }
       }
       plan.fixDeregistration = plan.fixDeregistration.filter(f => !f.datum || f.datum !== f.from);
+      if (plan.summary) plan.summary.fixDeregistration = plan.fixDeregistration.length;
       fs.writeFileSync(path.join(out, `${safe}-masterdata-plan.json`), JSON.stringify(plan, null, 2), { mode: 0o600 });
       entry.masterdata = { ...plan.summary };
       for (const b of plan.blockers) report.warnings.push(`${c.tenant}: ${b}`);

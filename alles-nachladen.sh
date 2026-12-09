@@ -12,7 +12,9 @@ GEMEINSCHAFTEN="CC101028 RC104940 RC104942 RC104945 RC106901 RC107203 RC107210 R
 ABSCHNITTE="2025-04-01:2025-07-01 2025-07-01:2025-10-01 2025-10-01:2026-01-01 2026-01-01:2026-04-01 2026-04-01:2026-07-01 2026-07-01:2026-10-01 2026-10-01:$(date -d tomorrow +%F)"
 LOG="output/nachladen-$(date +%Y%m%d-%H%M).log"
 
-rm -f output/.sync.lock
+# Nie parallel: ein zweiter Aufruf bricht ab, solange dieser läuft (die Sperre des Syncs selbst bleibt unangetastet).
+exec 9>output/.nachladen.lock
+if ! flock -n 9; then echo "alles-nachladen.sh läuft bereits – bitte warten, bis er fertig ist."; exit 2; fi
 for g in $GEMEINSCHAFTEN; do
   for a in $ABSCHNITTE; do
     von="${a%%:*}"; bis="${a##*:}"
@@ -20,6 +22,7 @@ for g in $GEMEINSCHAFTEN; do
     docker compose run --rm -e SYNC_MODE="$MODUS" -e SYNC_WRITE_CONFIRM=YES -e SYNC_CONFLICT_MODE=overwrite \
       -e SYNC_ONLY="$g" -e SYNC_START_DATE="$von" -e SYNC_END_DATE="$bis" eegfaktura-sync >>"$LOG" 2>&1
     rc=$?
+    if [ $rc -eq 3 ]; then echo "   ! übersprungen: ein anderer Sync läuft gerade (Scheduler gestoppt?)" | tee -a "$LOG"; exit 3; fi
     python3 -c "
 import json; r=json.load(open('output/report.json'))
 b=[x for c in r['communities'] for x in c.get('batches',[])]
