@@ -87,7 +87,11 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
   const eegPath = `${dest}/api/v1/eegs/${encodeURIComponent(c.targetEegId)}`;
 
   const master = await api(`${base}/api/master/masterdata`, { headers: auth(c.tenant) });
-  const people = peopleOf(master), meta = meterMap(people), meters = [...meta.keys()];
+  const people = peopleOf(master), meta = meterMap(people);
+  // SYNC_METERS=AT…,AT… -> Messwerte nur fuer diese Zaehlpunkte holen (gezieltes Nachladen, andere bleiben unberuehrt)
+  const nurZp = (env.SYNC_METERS || '').split(',').map(x => x.trim().toUpperCase()).filter(Boolean);
+  const meters = [...meta.keys()].filter(m => !nurZp.length || nurZp.includes(m));
+  if (nurZp.length && meters.length < nurZp.length) report.warnings.push(`${cfgCommunity.tenant}: SYNC_METERS: ${nurZp.filter(m => !meta.has(m)).join(', ')} in EEGFaktura nicht gefunden`);
   fs.writeFileSync(path.join(out, `${safe}-master.json`), JSON.stringify(master, null, 2), { mode: 0o600 });
   const entry = { tenant: c.tenant, targetEegId: c.targetEegId, targetEegName: target.eeg.name, resolvedBy: target.how, ecId: c.ecId, participants: people.length, meters: meters.length, batches: [] };
   report.communities.push(entry);
