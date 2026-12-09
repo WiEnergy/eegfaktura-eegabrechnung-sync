@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
 import { requireWriteGate, atomicJson } from './safety.mjs';
-import { planMasterdata, earliestDate, buildMemberUpdate, planFactorChange, buildMeterDeregistration, buildMeterRegistrationFix, resolveTargetEeg } from './masterdata.mjs';
+import { planMasterdata, earliestDate, buildMemberUpdate, planFactorChange, buildMeterDeregistration, buildMeterRegistrationFix, buildMeterUpdate, resolveTargetEeg } from './masterdata.mjs';
 import { viennaDate, viennaMidnight } from './lib.mjs';
 import { api, eegfakturaAuth } from './http.mjs';
 import { vollerMesswert } from './gewichtung.mjs';
@@ -86,6 +86,25 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
   const safe = c.tenant.replace(/[^A-Za-z0-9_-]/g, '_');
   const eegPath = `${dest}/api/v1/eegs/${encodeURIComponent(c.targetEegId)}`;
 
+  // Letzter Wiener Kalendertag mit gueltigem Messwert (Qualitaet gemappt) in den 14 Tagen bis einschliesslich `bis`.
+  const letzterDatentag = async (meter, bis) => {
+    if (!bis || !meta.get(meter)) return null;
+    const from = viennaMidnight(shiftDay(bis, -14)), to = viennaMidnight(shiftDay(bis, 1));
+    const raw = await api(`${base}/energystore/query/rawdata`, { method: 'POST', headers: auth(c.tenant),
+      body: JSON.stringify({ ecId: c.ecId || c.tenant, cps: [{ meteringPoint: meter }], start: from, end: to }) });
+    let last = null;
+    for (const mt of normRaw(raw)) {
+      if (mt.meter !== meter) continue;
+      for (const d of mt.data) {
+        const ts = toMillis(d.ts);
+        if (ts < from || ts >= to) continue;
+        let r = null;
+        try { r = mapReading(meter, d, meta.get(meter), cfg.mapping); } catch {}
+        if (r) { const day = viennaDate(ts); if (!last || day > last) last = day; }
+      }
+    }
+    return last;
+  };
   const master = await api(`${base}/api/master/masterdata`, { headers: auth(c.tenant) });
   const people = peopleOf(master), meta = meterMap(people);
   // SYNC_METERS=AT…,AT… -> Messwerte nur fuer diese Zaehlpunkte holen (gezieltes Nachladen, andere bleiben unberuehrt)
@@ -112,6 +131,15 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
     try {
       const members = await api(`${eegPath}/members`, { headers: bearer });
       const plan = planMasterdata(people, members, { defaultNameStyle: cfg.masterdata?.nameStyle || 'first_last' });
+      // Abmeldedatum aus den Messwerten: eegabrechnung erwartet den letzten aktiven Tag (inklusive). Ob EEGFaktura mit
+      // inactiveSince diesen oder den ersten inaktiven Tag meint, spielt so keine Rolle: es zaehlt der letzte Tag mit
+      // gueltigen Werten in den 14 Tagen bis inactiveSince.
+      plan.fixDeregistration ||= [];
+      for (const dr of [...plan.deregister, ...plan.fixDeregistration]) {
+        try { dr.datum = await letzterDatentag(dr.meter, dr.date || dr.inactiveSince); }
+        catch (e) { dr.datumFehler = e.message; }
+      }
+      plan.fixDeregistration = plan.fixDeregistration.filter(f => !f.datum || f.datum !== f.from);
       fs.writeFileSync(path.join(out, `${safe}-masterdata-plan.json`), JSON.stringify(plan, null, 2), { mode: 0o600 });
       entry.masterdata = { ...plan.summary };
       for (const b of plan.blockers) report.warnings.push(`${c.tenant}: ${b}`);
@@ -170,14 +198,32 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
         const done = { meters: 0, failed: [] };
         for (const dr of plan.deregister) {
           try {
+            if (!dr.datum) throw Error(`kein gueltiger Messwert in den 14 Tagen bis ${dr.date}; Abmeldedatum bitte pruefen`);
             const current = await api(`${eegPath}/meter-points/${encodeURIComponent(dr.meterPointId)}`, { headers: bearer });
-            const body = buildMeterDeregistration(current, dr.date);
+            const body = buildMeterDeregistration(current, dr.datum);
             await api(`${eegPath}/meter-points/${encodeURIComponent(dr.meterPointId)}`, { method: 'PUT', headers: json, body: JSON.stringify(body), retry: false });
             done.meters++;
           } catch (e) { done.failed.push({ meter: dr.meter, error: e.message }); }
         }
         entry.masterdata.deregistered = done;
         if (done.failed.length) report.warnings.push(`${c.tenant}: ${done.failed.length} Zaehlpunkte konnten nicht abgemeldet werden`);
+      }
+      // Bereits gesetztes Abmeldedatum weicht vom letzten Tag mit Werten ab -> angleichen.
+      if (mode === 'import' && cfg.masterdata?.deregister === true && plan.fixDeregistration.length) {
+        writeAllowed();
+        const done = { meters: 0, failed: [] };
+        for (const fd of plan.fixDeregistration) {
+          try {
+            if (!fd.datum) throw Error(`kein gueltiger Messwert in den 14 Tagen bis ${fd.inactiveSince}`);
+            const current = await api(`${eegPath}/meter-points/${encodeURIComponent(fd.meterPointId)}`, { headers: bearer });
+            const body = buildMeterUpdate(current, { abgemeldet_am: fd.datum });
+            delete body.registriert_seit;
+            await api(`${eegPath}/meter-points/${encodeURIComponent(fd.meterPointId)}`, { method: 'PUT', headers: json, body: JSON.stringify(body), retry: false });
+            done.meters++;
+          } catch (e) { done.failed.push({ meter: fd.meter, error: e.message }); }
+        }
+        entry.masterdata.deregistrationFixed = done;
+        if (done.failed.length) report.warnings.push(`${c.tenant}: ${done.failed.length} Abmeldedaten konnten nicht korrigiert werden: ${done.failed.map(f => `${f.meter} (${f.error})`).join(', ')}`);
       }
       // Registrierungsdatum auf den frueheren Wert aus EEGFaktura vorziehen.
       if (mode === 'import' && cfg.masterdata?.fixRegistration === true && plan.fixRegistration.length) {

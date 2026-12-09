@@ -2,7 +2,7 @@
 # Alle Messwerte aus EEGFaktura nach eegabrechnung übertragen und abweichende Werte überschreiben.
 # Je Gemeinschaft und Quartal ein eigener Lauf (begrenzt den Speicher), Protokoll in output/nachladen-*.log.
 #
-# Aufruf:  sh alles-nachladen.sh              -> nur Vorschau (schreibt nichts)
+# Aufruf:  sh alles-nachladen.sh              -> nur Vorschau = Prüfung, ob alles übertragen ist (schreibt nichts)
 #          sh alles-nachladen.sh import       -> überträgt und überschreibt
 set -u
 cd "$(dirname "$0")"
@@ -26,6 +26,9 @@ b=[x for c in r['communities'] for x in c.get('batches',[])]
 s=lambda k: sum((x.get('preview') or {}).get(k,0) for x in b)
 imp=sum(1 for x in b if x.get('import') and not x['import'].get('skipped'))
 print(f\"   Status {r['status']}: neu {s('new_rows')}, gleich {s('identical_rows')}, abweichend {s('conflict_rows')}, Dateien importiert {imp}\")
+for c in r['communities']:
+    fh=c.get('factorHistory') or {}; md=c.get('masterdata') or {}
+    print(f\"   Faktoren zu korrigieren {len(fh.get('geaendert',[]))}, Registrierung {md.get('fixRegistration',0)}, Abmeldung neu {md.get('deregister',0)}, Abmeldedatum {md.get('fixDeregistration',0)}, sonstige Abweichungen {md.get('diffs',0)}\")
 for w in r['warnings']:
     if 'blocked' in w or 'Fehler' in w or 'error' in w.lower(): print('   !', w[:300])
 " | tee -a "$LOG"
