@@ -25,10 +25,19 @@ monate() {   # alle Monate von ERSTER bis zum aktuellen
 }
 sync_laeuft() { docker ps --format '{{.Names}}' | grep -q 'eegfaktura-sync\|eegfaktura-scheduler'; }
 
-lauf() {   # $1 Gemeinschaft, $2 von, $3 bis
-  touch "$MARK"; sleep 1
-  docker compose run --rm -e SYNC_MODE="$MODUS" -e SYNC_WRITE_CONFIRM=YES -e SYNC_CONFLICT_MODE=overwrite \
-    -e SYNC_BATCH_DAYS="${BATCH_DAYS:-3}" -e SYNC_ONLY="$1" -e SYNC_START_DATE="$2" -e SYNC_END_DATE="$3" eegfaktura-sync >>"$LOG" 2>&1
+lauf() {   # $1 Gemeinschaft, $2 von, $3 bis – bei "rate limit" (429) bis zu 10x warten und wiederholen
+  versuch=1
+  while :; do
+    touch "$MARK"; sleep 1
+    docker compose run --rm -e SYNC_MODE="$MODUS" -e SYNC_WRITE_CONFIRM=YES -e SYNC_CONFLICT_MODE=overwrite \
+      -e SYNC_BATCH_DAYS="${BATCH_DAYS:-3}" -e SYNC_ONLY="$1" -e SYNC_START_DATE="$2" -e SYNC_END_DATE="$3" eegfaktura-sync >output/.lauf.out 2>&1
+    rc=$?; cat output/.lauf.out >>"$LOG"
+    if grep -q "rate limit" output/.lauf.out && [ $versuch -lt 10 ]; then
+      echo "   (eegabrechnung: zu viele Anmeldungen – warte $((versuch * 60)) s)" | tee -a "$LOG"
+      sleep $((versuch * 60)); versuch=$((versuch + 1)); continue
+    fi
+    return $rc
+  done
 }
 
 gestartet=""; [ -z "$AB_G" ] && gestartet=1

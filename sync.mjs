@@ -18,6 +18,8 @@ const cfg = JSON.parse(fs.readFileSync(process.env.SYNC_CONFIG || '/app/config.j
 const env = process.env;
 if (env.SYNC_MODE) cfg.mode = env.SYNC_MODE;
 if (env.SYNC_DAYS) cfg.days = Number(env.SYNC_DAYS);
+// Tage je Abruf/Datei: kleiner = weniger Speicher (grosse Gemeinschaften, Nachladen ganzer Monate)
+if (env.SYNC_BATCH_DAYS) cfg.batchDays = Number(env.SYNC_BATCH_DAYS);
 if (env.SYNC_START_DATE !== undefined) cfg.startDate = env.SYNC_START_DATE || null;
 if (env.SYNC_END_DATE !== undefined) cfg.endDate = env.SYNC_END_DATE || null;
 // Einmaliges Ueberschreiben vorhandener Werte, z. B. fuer einen Korrekturlauf (nie im Scheduler).
@@ -336,6 +338,8 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
     if (batch.preview?.total_rows !== rows.length) report.warnings.push(`${batch.file}: preview count ${batch.preview?.total_rows} != ${rows.length}`);
     if (batch.preview?.skipped_meters) report.warnings.push(`${batch.file}: ${batch.preview.skipped_meters} meters unknown in eegabrechnung`);
     if (mode !== 'import') return;
+    // Nichts Neues und nichts Abweichendes: nicht erneut importieren
+    if (batch.preview?.new_rows === 0 && batch.preview?.conflict_rows === 0 && batch.preview?.total_rows === rows.length) { batch.import = { skipped: 'identisch' }; return; }
 
     // Freigabe-/Vorschaupruefung: blockierte Datei ueberspringen, die anderen weiter importieren.
     // Unsichere Zustaende (pending, Uploadfehler) brechen weiterhin den ganzen Lauf ab.
@@ -479,12 +483,28 @@ async function syncCommunity(cfgCommunity, bearer, eegs) {
 
 let exitCode = 0;
 try {
-  const login = await api(`${dest}/api/v1/auth/login`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, retry: false,
-    body: JSON.stringify({ email: process.env.EEGABRECHNUNG_EMAIL, password: process.env.EEGABRECHNUNG_PASSWORD }),
-  });
-  if (!login?.token) throw Error('Target login returned no token');
-  const bearer = { Authorization: `Bearer ${login.token}` };
+  // Anmeldung wiederverwenden: eegabrechnung begrenzt Logins (429 bei vielen Laeufen hintereinander).
+  const tokenFile = path.join(out, '.eegabrechnung-token.json');
+  let token = null;
+  try {
+    const t = JSON.parse(fs.readFileSync(tokenFile, 'utf8'));
+    if (t.token && t.exp > Date.now() + 10 * 60e3) {
+      await api(`${dest}/api/v1/eegs`, { headers: { Authorization: `Bearer ${t.token}` }, retry: false });
+      token = t.token;
+    }
+  } catch { token = null; }
+  if (!token) {
+    const login = await api(`${dest}/api/v1/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, retry: false,
+      body: JSON.stringify({ email: process.env.EEGABRECHNUNG_EMAIL, password: process.env.EEGABRECHNUNG_PASSWORD }),
+    });
+    if (!login?.token) throw Error('Target login returned no token');
+    token = login.token;
+    let exp = Date.now() + 30 * 60e3;
+    try { const p = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()); if (p.exp) exp = p.exp * 1000; } catch {}
+    try { fs.writeFileSync(tokenFile, JSON.stringify({ token, exp }), { mode: 0o600 }); } catch {}
+  }
+  const bearer = { Authorization: `Bearer ${token}` };
   const list = await api(`${dest}/api/v1/eegs`, { headers: bearer });
   const eegs = Array.isArray(list) ? list : Array.isArray(list?.eegs) ? list.eegs : Array.isArray(list?.data) ? list.data : [];
   // Jede Gemeinschaft fuer sich: ein Fehler bei einer haelt die anderen nicht auf.
