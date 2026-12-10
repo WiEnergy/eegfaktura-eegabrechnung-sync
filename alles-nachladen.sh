@@ -28,7 +28,7 @@ sync_laeuft() { docker ps --format '{{.Names}}' | grep -q 'eegfaktura-sync\|eegf
 lauf() {   # $1 Gemeinschaft, $2 von, $3 bis
   touch "$MARK"; sleep 1
   docker compose run --rm -e SYNC_MODE="$MODUS" -e SYNC_WRITE_CONFIRM=YES -e SYNC_CONFLICT_MODE=overwrite \
-    -e SYNC_ONLY="$1" -e SYNC_START_DATE="$2" -e SYNC_END_DATE="$3" eegfaktura-sync >>"$LOG" 2>&1
+    -e SYNC_BATCH_DAYS="${BATCH_DAYS:-3}" -e SYNC_ONLY="$1" -e SYNC_START_DATE="$2" -e SYNC_END_DATE="$3" eegfaktura-sync >>"$LOG" 2>&1
 }
 
 gestartet=""; [ -z "$AB_G" ] && gestartet=1
